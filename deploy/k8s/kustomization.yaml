@@ -10,4 +10,4 @@ resources:
 images:
   - name: profinance
     newName: profinance
-    newTag: latest
+    newTag: 20261218-manager-person

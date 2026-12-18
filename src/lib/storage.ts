@@ -84,7 +84,7 @@ export async function createUser(
         : person,
     );
   }
-  syncManagerOption(result.user);
+  await refreshManagerOptions().catch(() => {});
   return result.user;
 }
 
@@ -102,7 +102,13 @@ export async function updateUser(
   if (index !== -1) store.users[index] = result.user;
   if (store.user.id === id) store.user = result.user;
   store.projects = store.projects.map((project) =>
-    project.manager_user_id === id ? { ...project, manager_name: result.user.full_name } : project,
+    project.manager_person_id === result.user.person_id
+      ? {
+          ...project,
+          manager_name: result.user.full_name,
+          manager_user_id: result.user.role === 'manager' ? result.user.id : null,
+        }
+      : project,
   );
   if (result.user.person_id) {
     store.persons = store.persons.map((person) => {
@@ -115,7 +121,7 @@ export async function updateUser(
       };
     });
   }
-  syncManagerOption(result.user);
+  await refreshManagerOptions().catch(() => {});
   return result.user;
 }
 
@@ -124,12 +130,10 @@ export async function deleteUser(id: string): Promise<boolean> {
   if (!result?.ok) return false;
   const store = data();
   store.users = store.users.filter((user) => user.id !== id);
-  store.managerOptions = store.managerOptions.filter((option) => option.id !== id);
   store.projects = store.projects.map((project) =>
-    project.manager_user_id === id
-      ? { ...project, manager_user_id: null, manager_name: null }
-      : project,
+    project.manager_user_id === id ? { ...project, manager_user_id: null } : project,
   );
+  await refreshManagerOptions().catch(() => {});
   return true;
 }
 
@@ -143,22 +147,10 @@ export function getManagerOptions(): ManagerOption[] {
   );
 }
 
-function syncManagerOption(user: UserAccount): void {
-  const store = data();
-  const exists = store.managerOptions.some((option) => option.id === user.id);
-  const eligible = user.role === 'manager' && user.is_active;
-  if (eligible) {
-    const option = { id: user.id, full_name: user.full_name, role: user.role };
-    if (exists) {
-      store.managerOptions = store.managerOptions.map((item) =>
-        item.id === user.id ? option : item,
-      );
-    } else {
-      store.managerOptions.push(option);
-    }
-  } else if (exists) {
-    store.managerOptions = store.managerOptions.filter((option) => option.id !== user.id);
-  }
+export async function refreshManagerOptions(): Promise<ManagerOption[]> {
+  const options = await apiRequest<ManagerOption[]>('/api/project-managers');
+  data().managerOptions = options;
+  return options.sort((a, b) => a.full_name.localeCompare(b.full_name, 'zh-CN'));
 }
 
 export async function updateOwnProfile(fullName: string, email: string): Promise<UserAccount | null> {
@@ -184,9 +176,9 @@ export async function updateOwnProfile(fullName: string, email: string): Promise
     });
   }
   store.projects = store.projects.map((project) =>
-    project.manager_user_id === result.user.id ? { ...project, manager_name: result.user.full_name } : project,
+    project.manager_person_id === result.user.person_id ? { ...project, manager_name: result.user.full_name } : project,
   );
-  syncManagerOption(result.user);
+  await refreshManagerOptions().catch(() => {});
   return result.user;
 }
 
@@ -210,7 +202,7 @@ export function getProjectById(id: string): Project | null {
 }
 
 export async function createProject(
-  project: Omit<Project, 'id' | 'created_at' | 'updated_at' | 'manager_name'>,
+  project: Omit<Project, 'id' | 'created_at' | 'updated_at' | 'manager_name' | 'manager_user_id'> & { manager_user_id?: string | null },
 ): Promise<Project | null> {
   const result = await mutate<Project>('/api/projects', 'POST', project);
   if (!result) return null;
@@ -245,7 +237,7 @@ export async function deleteProject(id: string, reason = ''): Promise<boolean> {
 export function getManageableProjects(user: UserAccount): Project[] {
   if (user.role === 'admin') return getProjects();
   if (user.role === 'manager') {
-    return getProjects().filter((project) => project.manager_user_id === user.id);
+    return getProjects().filter((project) => project.manager_person_id === user.person_id);
   }
   return getAccessibleProjects(user);
 }
@@ -329,6 +321,7 @@ export async function createPerson(
   const result = await mutate<Person>('/api/persons', 'POST', person);
   if (!result) return null;
   data().persons.push(result);
+  await refreshManagerOptions().catch(() => {});
   return result;
 }
 
@@ -350,10 +343,10 @@ export async function updatePerson(id: string, updates: Partial<Person>): Promis
     store.users = store.users.map((user) => user.id === linkedUser.id ? updatedUser : user);
     if (store.user.id === linkedUser.id) store.user = updatedUser;
     store.projects = store.projects.map((project) =>
-      project.manager_user_id === linkedUser.id ? { ...project, manager_name: result.name } : project,
+      project.manager_person_id === linkedUser.person_id ? { ...project, manager_name: result.name } : project,
     );
-    syncManagerOption(updatedUser);
   }
+  await refreshManagerOptions().catch(() => {});
   return result;
 }
 

@@ -160,7 +160,8 @@ export function createApp({
     return row;
   };
 
-  const PROJECT_SELECT = `SELECT p.*, u.full_name AS manager_name,
+  const PROJECT_SELECT = `SELECT p.*, COALESCE(mp.name, legacy_manager.full_name) AS manager_name,
+      (SELECT u.id FROM users u WHERE u.person_id = p.manager_person_id AND u.role = 'manager' LIMIT 1) AS linked_manager_user_id,
       (SELECT COALESCE(SUM(t.amount), 0) FROM transactions t WHERE t.project_id = p.id AND t.deleted_at IS NULL AND t.type = 'income') AS aggregate_income,
       (SELECT COALESCE(SUM(t.amount), 0) FROM transactions t WHERE t.project_id = p.id AND t.deleted_at IS NULL AND t.type = 'expense') AS aggregate_expense,
       (SELECT COALESCE(SUM(ts.hours), 0) FROM timesheets ts WHERE ts.project_id = p.id) AS aggregate_hours,
@@ -172,7 +173,8 @@ export function createApp({
       (SELECT v.created_at FROM project_cost_sheet_versions v WHERE v.project_id = p.id AND v.is_current = 1 LIMIT 1) AS cost_sheet_updated_at,
       (SELECT v.version FROM project_cost_sheet_versions v WHERE v.project_id = p.id AND v.is_baseline = 1 LIMIT 1) AS cost_sheet_baseline_version
     FROM projects p
-    LEFT JOIN users u ON u.id = p.manager_user_id`;
+    LEFT JOIN persons mp ON mp.id = p.manager_person_id
+    LEFT JOIN users legacy_manager ON legacy_manager.id = p.manager_user_id`;
 
   const mapProject = (row) => {
     if (!row) return row;
@@ -184,16 +186,47 @@ export function createApp({
     const {
       cost_sheet_json: _costSheetJson,
       cost_sheet: _legacyCostSheet,
+      linked_manager_user_id: _linkedManagerUserId,
       ...rest
     } = row;
     return {
       ...rest,
+      manager_user_id: row.manager_person_id
+        ? (row.linked_manager_user_id ?? null)
+        : (row.manager_user_id ?? null),
       cost_sheet: costSheet,
       cost_sheet_version: row.cost_sheet_version ?? null,
       cost_sheet_updated_at: row.cost_sheet_updated_at ?? null,
       cost_sheet_baseline_version: row.cost_sheet_baseline_version ?? null,
     };
   };
+
+  function getProjectManagerOptions() {
+    return db.prepare(
+      `SELECT p.id, p.name AS full_name, 'manager' AS role,
+              EXISTS(
+                SELECT 1 FROM users u
+                WHERE u.person_id = p.id AND u.role = 'manager' AND u.is_active = 1
+              ) AS has_manager_account
+       FROM persons p
+       WHERE p.is_active = 1
+         AND (
+           p.role = 'project_manager'
+           OR EXISTS(
+             SELECT 1 FROM users u
+             WHERE u.person_id = p.id AND u.role = 'manager' AND u.is_active = 1
+           )
+         )
+       ORDER BY p.name COLLATE NOCASE`
+    ).all().map((row) => ({ ...row, has_manager_account: Boolean(row.has_manager_account) }));
+  }
+
+  function linkedManagerUserId(personId) {
+    if (!personId) return null;
+    return db.prepare(
+      'SELECT id FROM users WHERE person_id = ? AND role = ? LIMIT 1'
+    ).get(personId, 'manager')?.id ?? null;
+  }
 
   const projectWithManager = (id) => {
     const row = db.prepare(`${PROJECT_SELECT} WHERE p.id = ? AND p.deleted_at IS NULL`).get(id);
@@ -360,9 +393,12 @@ export function createApp({
   function requireProjectManager(user, projectId) {
     if (user.role === 'admin') return;
     if (user.role !== 'manager') throw new HttpError(403, '没有执行此操作的权限');
-    const project = db.prepare('SELECT manager_user_id FROM projects WHERE id = ? AND deleted_at IS NULL').get(projectId);
+    const project = db.prepare('SELECT manager_person_id, manager_user_id FROM projects WHERE id = ? AND deleted_at IS NULL').get(projectId);
     if (!project) throw new HttpError(404, '项目不存在');
-    if (project.manager_user_id !== user.id) {
+    const isOwner = project.manager_person_id
+      ? project.manager_person_id === user.person_id
+      : project.manager_user_id === user.id;
+    if (!isOwner) {
       throw new HttpError(403, '只能管理自己负责的项目');
     }
   }
@@ -379,14 +415,11 @@ export function createApp({
   function buildBootstrap(user, { light = false } = {}) {
     const allPersons = db.prepare('SELECT * FROM persons ORDER BY name COLLATE NOCASE').all().map(mapPerson);
     const projectOptions = db.prepare(
-      `SELECT id, name, status, category, manager_user_id, client, revenue, start_date, end_date
+      `SELECT id, name, status, category, manager_user_id, manager_person_id, client, revenue, start_date, end_date
        FROM projects WHERE deleted_at IS NULL ORDER BY created_at DESC`
     ).all();
     if (light) {
-      const managerOptions = db.prepare(
-        `SELECT id, full_name, role FROM users
-         WHERE role = 'manager' AND is_active = 1 ORDER BY full_name COLLATE NOCASE`
-      ).all();
+      const managerOptions = getProjectManagerOptions();
       const permissions = user.role === 'admin'
         ? { canManage: true, isAdmin: true, canViewAllProjectStats: true }
         : user.role === 'manager'
@@ -437,12 +470,7 @@ export function createApp({
     const allInvoices = db.prepare('SELECT * FROM invoice_plans ORDER BY date ASC').all().filter((row) => activeProjectIds.has(row.project_id));
     const allAttachments = db.prepare('SELECT * FROM attachments ORDER BY created_at DESC').all().filter((row) => activeProjectIds.has(row.project_id)).map(mapAttachment);
 
-    const managerOptions = db.prepare(
-      `SELECT id, full_name, role
-       FROM users
-       WHERE role = 'manager' AND is_active = 1
-       ORDER BY full_name COLLATE NOCASE`
-    ).all();
+    const managerOptions = getProjectManagerOptions();
 
     if (user.role === 'employee') {
       const projectIds = new Set(
@@ -480,7 +508,7 @@ export function createApp({
 
     if (user.role === 'manager') {
       const ownedProjectIds = new Set(
-        allProjects.filter((p) => p.manager_user_id === user.id).map((p) => p.id)
+        allProjects.filter((p) => p.manager_person_id === user.person_id).map((p) => p.id)
       );
       return {
         user,
@@ -625,14 +653,31 @@ export function createApp({
     }
     if (has('manager_user_id')) {
       if (body.manager_user_id) {
-        const manager = db.prepare('SELECT id, role FROM users WHERE id = ?').get(body.manager_user_id);
+        const manager = db.prepare('SELECT id, role, person_id FROM users WHERE id = ?').get(body.manager_user_id);
         if (!manager) throw new HttpError(400, '项目经理账号不存在');
         if (manager.role !== 'manager') {
           throw new HttpError(400, '项目经理必须是角色为“项目经理”的用户账号');
         }
-        out.manager_user_id = body.manager_user_id;
+        if (!manager.person_id) throw new HttpError(400, '项目经理账号未关联人员档案');
+        out.manager_person_id = manager.person_id;
       } else {
-        out.manager_user_id = null;
+        out.manager_person_id = null;
+      }
+    }
+    if (has('manager_person_id')) {
+      if (body.manager_person_id) {
+        const person = db.prepare('SELECT id, role, is_active FROM persons WHERE id = ?').get(body.manager_person_id);
+        if (!person) throw new HttpError(400, '项目经理人员不存在');
+        if (!person.is_active) throw new HttpError(400, '该项目经理已停用');
+        const managerAccount = db.prepare(
+          "SELECT id FROM users WHERE person_id = ? AND role = 'manager' AND is_active = 1 LIMIT 1"
+        ).get(person.id);
+        if (person.role !== 'project_manager' && !managerAccount) {
+          throw new HttpError(400, '该人员不是项目经理');
+        }
+        out.manager_person_id = person.id;
+      } else {
+        out.manager_person_id = null;
       }
     }
     if (has('client')) out.client = optionalString(body.client, { max: 200 });
@@ -868,8 +913,8 @@ export function createApp({
       const projectFilters = ['p.deleted_at IS NULL'];
       const projectParams = [];
       if (user.role === 'manager') {
-        projectFilters.push('p.manager_user_id = ?');
-        projectParams.push(user.id);
+        projectFilters.push('p.manager_person_id = ?');
+        projectParams.push(user.person_id);
       }
       const projects = db.prepare(
         `${PROJECT_SELECT} WHERE ${projectFilters.join(' AND ')} ORDER BY p.created_at DESC`
@@ -909,8 +954,8 @@ export function createApp({
       const projectFilters = ['p.deleted_at IS NULL'];
       const projectParams = [];
       if (user.role === 'manager') {
-        projectFilters.push('p.manager_user_id = ?');
-        projectParams.push(user.id);
+        projectFilters.push('p.manager_person_id = ?');
+        projectParams.push(user.person_id);
       }
       const activeProjectIds = db.prepare(
         `SELECT p.id FROM projects p WHERE ${projectFilters.join(' AND ')}`
@@ -923,6 +968,12 @@ export function createApp({
         ? db.prepare('SELECT id, email, full_name, role, is_active, person_id, created_at FROM users ORDER BY created_at ASC').all().map(publicUser)
         : [];
       sendJson(res, 200, { persons, users, assignments, timesheets, projectIds: activeProjectIds });
+      return true;
+    }
+
+    if (pathname === '/api/project-managers' && method === 'GET') {
+      requireManager(user);
+      sendJson(res, 200, getProjectManagerOptions());
       return true;
     }
 
@@ -949,8 +1000,8 @@ export function createApp({
       const txFilters = ['t.deleted_at IS NULL', '(t.project_id IS NULL OR EXISTS (SELECT 1 FROM projects pj WHERE pj.id = t.project_id AND pj.deleted_at IS NULL))'];
       const txParams = [];
       if (user.role === 'manager') {
-        txFilters.push('t.project_id IN (SELECT p.id FROM projects p WHERE p.manager_user_id = ?)');
-        txParams.push(user.id);
+        txFilters.push('t.project_id IN (SELECT p.id FROM projects p WHERE p.manager_person_id = ?)');
+        txParams.push(user.person_id);
       } else if (user.role === 'employee') {
         txFilters.push('1 = 0');
       }
@@ -963,8 +1014,8 @@ export function createApp({
         if (!user.person_id) tsFilters.push('1 = 0');
         else { tsFilters.push('ts.person_id = ?'); tsParams.push(user.person_id); }
       } else if (user.role === 'manager') {
-        tsFilters.push('ts.project_id IN (SELECT p.id FROM projects p WHERE p.manager_user_id = ?)');
-        tsParams.push(user.id);
+        tsFilters.push('ts.project_id IN (SELECT p.id FROM projects p WHERE p.manager_person_id = ?)');
+        tsParams.push(user.person_id);
       }
       const timesheets = db.prepare(
         `SELECT ts.* FROM timesheets ts WHERE ${tsFilters.join(' AND ')} ORDER BY ts.date DESC`
@@ -1235,16 +1286,17 @@ export function createApp({
       const fields = parseProject(body);
       const costSheetChangeReason = optionalString(body.cost_sheet_change_reason, { max: 500 }) || '初始版本';
       if (!fields.category) throw new HttpError(400, '请选择项目分类');
-      if (user.role === 'manager') fields.manager_user_id = user.id;
+      if (user.role === 'manager') fields.manager_person_id = user.person_id;
+      if (fields.manager_person_id !== undefined) fields.manager_user_id = linkedManagerUserId(fields.manager_person_id);
       const id = randomUUID();
       const now = nowISO();
       db.prepare(
-        `INSERT INTO projects (id, name, description, status, category, manager_user_id, client, start_date, end_date,
+        `INSERT INTO projects (id, name, description, status, category, manager_user_id, manager_person_id, client, start_date, end_date,
           budget_labor, budget_travel, budget_other, revenue, tax_rate, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(
         id, fields.name, fields.description ?? '', fields.status ?? 'presales', fields.category,
-        fields.manager_user_id ?? null, fields.client ?? '', fields.start_date ?? null, fields.end_date ?? null,
+        fields.manager_user_id ?? null, fields.manager_person_id ?? null, fields.client ?? '', fields.start_date ?? null, fields.end_date ?? null,
         fields.budget_labor ?? 0, fields.budget_travel ?? 0, fields.budget_other ?? 0,
         fields.revenue ?? 0, fields.tax_rate ?? 6, now, now
       );
@@ -1277,7 +1329,7 @@ export function createApp({
       const project = projectWithManager(projectId);
       if (user.role === 'employee') ensureProjectAccess(user, projectId);
       const canManage = user.role === 'admin'
-        || (user.role === 'manager' && project.manager_user_id === user.id);
+        || (user.role === 'manager' && project.manager_person_id === user.person_id);
       const canViewDetails = canManage || user.role === 'employee';
       if (!canViewDetails) {
         sendJson(res, 200, {
@@ -1389,9 +1441,10 @@ export function createApp({
       const body = await readJson(req);
       const fields = parseProject(body, { partial: true });
       const costSheetChangeReason = optionalString(body.cost_sheet_change_reason, { max: 500 }) || '';
-      if (user.role === 'manager' && fields.manager_user_id !== undefined && fields.manager_user_id !== user.id) {
+      if (user.role === 'manager' && fields.manager_person_id !== undefined && fields.manager_person_id !== user.person_id) {
         throw new HttpError(403, '项目经理不能将项目转交给其他人');
       }
+      if (fields.manager_person_id !== undefined) fields.manager_user_id = linkedManagerUserId(fields.manager_person_id);
       const costSheetJson = fields.cost_sheet;
       const beforeProject = projectWithManager(id);
       delete fields.cost_sheet;
@@ -1435,7 +1488,7 @@ export function createApp({
       const id = match[1];
       const project = db.prepare('SELECT * FROM projects WHERE id = ? AND deleted_at IS NOT NULL').get(id);
       if (!project) throw new HttpError(404, '回收站中不存在该项目');
-      if (user.role === 'manager' && project.manager_user_id !== user.id) {
+      if (user.role === 'manager' && project.manager_person_id !== user.person_id) {
         throw new HttpError(403, '只能恢复自己负责的项目');
       }
       db.prepare('UPDATE projects SET deleted_at = NULL, deleted_by = NULL, delete_reason = \'\', updated_at = ? WHERE id = ?').run(nowISO(), id);
@@ -1481,8 +1534,8 @@ export function createApp({
       const filters = ['t.deleted_at IS NULL', '(t.project_id IS NULL OR EXISTS (SELECT 1 FROM projects pj WHERE pj.id = t.project_id AND pj.deleted_at IS NULL))'];
       const params = [];
       if (user.role === 'manager') {
-        filters.push('t.project_id IN (SELECT p.id FROM projects p WHERE p.manager_user_id = ?)');
-        params.push(user.id);
+        filters.push('t.project_id IN (SELECT p.id FROM projects p WHERE p.manager_person_id = ?)');
+        params.push(user.person_id);
       }
       if (type === 'income' || type === 'expense') { filters.push('t.type = ?'); params.push(type); }
       if (projectId) { filters.push('t.project_id = ?'); params.push(projectId); }
@@ -1808,8 +1861,8 @@ export function createApp({
         filters.push('ts.person_id = ?');
         params.push(user.person_id);
       } else if (user.role === 'manager') {
-        filters.push('ts.project_id IN (SELECT p.id FROM projects p WHERE p.manager_user_id = ?)');
-        params.push(user.id);
+        filters.push('ts.project_id IN (SELECT p.id FROM projects p WHERE p.manager_person_id = ?)');
+        params.push(user.person_id);
       }
       if (projectId) { filters.push('ts.project_id = ?'); params.push(projectId); }
       if (personId) { filters.push('ts.person_id = ?'); params.push(personId); }
@@ -2034,9 +2087,9 @@ export function createApp({
       const params = [];
       let filters = type === 'project' ? 'p.deleted_at IS NOT NULL' : 't.deleted_at IS NOT NULL';
       if (user.role === 'manager') {
-        if (type === 'project') filters += ' AND p.manager_user_id = ?';
-        else filters += ' AND t.project_id IN (SELECT p.id FROM projects p WHERE p.manager_user_id = ?)';
-        params.push(user.id);
+        if (type === 'project') filters += ' AND p.manager_person_id = ?';
+        else filters += ' AND t.project_id IN (SELECT p.id FROM projects p WHERE p.manager_person_id = ?)';
+        params.push(user.person_id);
       }
       if (type === 'project') {
         const total = db.prepare(`SELECT COUNT(*) AS count FROM projects p WHERE ${filters}`).get(...params).count;

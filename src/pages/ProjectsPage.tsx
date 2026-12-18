@@ -17,7 +17,7 @@ import {
 } from '@/types';
 import {
   getProjectsPage, createProject, updateProject, deleteProject,
-  getManagerOptions,
+  getManagerOptions, refreshManagerOptions,
 } from '@/lib/storage';
 import { useAuth } from '@/context/auth-context';
 import {
@@ -36,7 +36,7 @@ export default function ProjectsPage({ onOpenProject }: { onOpenProject: (id: st
     status_counts: Partial<Record<ProjectStatus, number>>;
     my_hours?: number;
   }>({ contract: 0, income: 0, expense: 0, status_counts: {}, my_hours: 0 });
-  const managerOptions = getManagerOptions();
+  const [managerOptions, setManagerOptions] = useState<ManagerOption[]>(getManagerOptions());
   const canManage = user?.role === 'admin' || user?.role === 'manager';
   const [search, setSearch] = useState('');
   const [selectedStatuses, setSelectedStatuses] = useState<ProjectStatus[]>([]);
@@ -46,6 +46,11 @@ export default function ProjectsPage({ onOpenProject }: { onOpenProject: (id: st
   const [loadError, setLoadError] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const [modalOpen, setModalOpen] = useState(false);
+
+  useEffect(() => {
+    if (!modalOpen) return;
+    refreshManagerOptions().then(setManagerOptions).catch(() => {});
+  }, [modalOpen]);
   const [editingProject, setEditingProject] = useState<Project | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Project | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -229,7 +234,7 @@ export default function ProjectsPage({ onOpenProject }: { onOpenProject: (id: st
             const plannedProfit = financials.plannedProfit;
             const plannedMargin = financials.plannedMargin;
             const canEditProject = user?.role === 'admin'
-              || (user?.role === 'manager' && project.manager_user_id === user.id);
+              || (user?.role === 'manager' && project.manager_person_id === user.person_id);
             const plannedHours = project.aggregate_planned_hours ?? 0;
             const actualHours = project.aggregate_hours ?? 0;
             const myPlannedHours = project.my_planned_hours ?? 0;
@@ -350,7 +355,7 @@ export default function ProjectsPage({ onOpenProject }: { onOpenProject: (id: st
           onClose={() => setModalOpen(false)}
           project={editingProject}
           managerOptions={managerOptions}
-          currentUserId={user?.id || ''}
+          currentUserPersonId={user?.person_id || ''}
           currentUserRole={user?.role || 'employee'}
           onSaved={() => { setModalOpen(false); setPage(1); reload(); }}
         />
@@ -381,13 +386,13 @@ export default function ProjectsPage({ onOpenProject }: { onOpenProject: (id: st
 }
 
 function ProjectFormModal({
-  open, onClose, project, managerOptions, currentUserId, currentUserRole, onSaved,
+  open, onClose, project, managerOptions, currentUserPersonId, currentUserRole, onSaved,
 }: {
   open: boolean;
   onClose: () => void;
   project: Project | null;
   managerOptions: ManagerOption[];
-  currentUserId: string;
+  currentUserPersonId: string;
   currentUserRole: 'admin' | 'manager' | 'employee';
   onSaved: () => void;
 }) {
@@ -396,7 +401,7 @@ function ProjectFormModal({
   const [status, setStatus] = useState<ProjectStatus>(project?.status || 'presales');
   const [category, setCategory] = useState<ProjectCategory | ''>(project?.category || '');
   const [managerId, setManagerId] = useState(
-    project?.manager_user_id || (currentUserRole === 'manager' ? currentUserId : ''),
+    project?.manager_person_id || (currentUserRole === 'manager' ? currentUserPersonId : ''),
   );
   const [client, setClient] = useState(project?.client || '');
   const [startDate, setStartDate] = useState(project?.start_date || '');
@@ -431,12 +436,12 @@ function ProjectFormModal({
     if (!name.trim()) { setError('项目名称不能为空'); return; }
     if (!project && !category) { setError('请选择项目分类'); return; }
     setSaving(true);
-    const payload: Omit<Project, 'id' | 'created_at' | 'updated_at' | 'manager_name'> & { cost_sheet_change_reason?: string } = {
+    const payload: Omit<Project, 'id' | 'created_at' | 'updated_at' | 'manager_name' | 'manager_user_id'> & { manager_user_id?: string | null; cost_sheet_change_reason?: string } = {
       name: name.trim(),
       description,
       status,
       category: category || null,
-      manager_user_id: currentUserRole === 'manager' ? currentUserId : managerId || null,
+      manager_person_id: currentUserRole === 'manager' ? currentUserPersonId : managerId || null,
       client,
       start_date: startDate || null,
       end_date: endDate || null,
@@ -499,21 +504,23 @@ function ProjectFormModal({
           <div>
             <label className="block text-sm font-medium text-slate-700 mb-1.5">项目经理</label>
             <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700">
-              {managerOptions.find((manager) => manager.id === currentUserId)?.full_name || '本人'}（仅自己负责的项目可查看明细）
+              {managerOptions.find((manager) => manager.id === currentUserPersonId)?.full_name || '本人'}（仅自己负责的项目可查看明细）
             </div>
           </div>
         ) : (
           <Select label="项目经理" value={managerId} onChange={(e) => setManagerId(e.target.value)}>
             <option value="">未指定项目经理</option>
             {managerOptions.map((manager) => (
-              <option key={manager.id} value={manager.id}>{manager.full_name}</option>
+              <option key={manager.id} value={manager.id}>
+                {manager.full_name}{manager.has_manager_account ? '' : '（未开通项目经理账号）'}
+              </option>
             ))}
-            {project?.manager_user_id && !managerOptions.some((manager) => manager.id === project.manager_user_id) && (
-              <option value={project.manager_user_id}>{project.manager_name || '当前项目经理'}（不可用）</option>
+            {project?.manager_person_id && !managerOptions.some((manager) => manager.id === project.manager_person_id) && (
+              <option value={project.manager_person_id}>{project.manager_name || '当前项目经理'}（已停用或不可用）</option>
             )}
           </Select>
         )}
-        <p className="text-xs text-slate-400 -mt-2">项目经理仅能管理自己负责的项目；管理员可以指定任意项目经理。</p>
+        <p className="text-xs text-slate-400 -mt-2">项目经理按人员档案管理；未开通登录账号也可先指定，后续开通 manager 账号后自动获得管理权限。</p>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <Input label="开始日期" type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
           <Input label="结束日期" type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} />

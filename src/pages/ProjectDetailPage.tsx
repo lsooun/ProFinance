@@ -118,9 +118,9 @@ export default function ProjectDetailPage({
 
   const canViewDetails = user?.role === 'admin'
     || user?.role === 'employee'
-    || (user?.role === 'manager' && project.manager_user_id === user.id);
+    || (user?.role === 'manager' && project.manager_person_id === user.person_id);
   const canManage = user?.role === 'admin'
-    || (user?.role === 'manager' && project.manager_user_id === user.id);
+    || (user?.role === 'manager' && project.manager_person_id === user.person_id);
 
   if (!canViewDetails) {
     const summary = projectFinancialsFromAggregates(project);

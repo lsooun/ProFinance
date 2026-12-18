@@ -90,7 +90,8 @@ export type Profile = UserAccount;
 export interface ManagerOption {
   id: string;
   full_name: string;
-  role: UserRole;
+  role: 'manager';
+  has_manager_account: boolean;
 }
 
 
@@ -225,6 +226,7 @@ export interface Project {
   status: ProjectStatus;
   category: ProjectCategory | null;
   manager_user_id: string | null;
+  manager_person_id: string | null;
   manager_name: string | null;
   client: string;
   start_date: string | null;
@@ -478,6 +480,7 @@ export interface ProjectOption {
   status: ProjectStatus;
   category: ProjectCategory | null;
   manager_user_id: string | null;
+  manager_person_id: string | null;
   client: string;
   revenue: number;
   start_date: string | null;

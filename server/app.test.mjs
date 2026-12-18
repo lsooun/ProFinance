@@ -1096,3 +1096,49 @@ test('按需数据接口可独立加载项目详情、人员和报表', async ()
   assert.ok(Array.isArray(reports.data.transactions));
   assert.ok(reports.data.summary.totalIncome >= 0);
 });
+
+test('未开通账号的项目经理也可指定，开通账号后自动获得项目管理权限', async () => {
+  const email = `pm.person.${Date.now()}@company.com`;
+  const person = await api('/api/persons', {
+    method: 'POST', cookie: adminCookie,
+    body: { name: '未开通账号项目经理', role: 'project_manager', email, phone: '', department: '交付部', is_active: true },
+  });
+  assert.equal(person.status, 201);
+
+  const options = await api('/api/project-managers', { cookie: adminCookie });
+  assert.equal(options.status, 200);
+  const option = options.data.find((item) => item.id === person.data.id);
+  assert.ok(option);
+  assert.equal(option.full_name, '未开通账号项目经理');
+  assert.equal(option.has_manager_account, false);
+
+  const project = await api('/api/projects', {
+    method: 'POST', cookie: adminCookie,
+    body: {
+      name: '未开通账号经理项目', description: '', status: 'presales', category: 'other',
+      manager_person_id: person.data.id, client: '', revenue: 0,
+    },
+  });
+  assert.equal(project.status, 201);
+  assert.equal(project.data.manager_person_id, person.data.id);
+  assert.equal(project.data.manager_user_id, null);
+  assert.equal(project.data.manager_name, '未开通账号项目经理');
+
+  const account = await api('/api/users', {
+    method: 'POST', cookie: adminCookie,
+    body: { full_name: '未开通账号项目经理', email, password: '123456', role: 'manager', person_id: person.data.id },
+  });
+  assert.equal(account.status, 201);
+  const optionsAfter = await api('/api/project-managers', { cookie: adminCookie });
+  assert.equal(optionsAfter.data.find((item) => item.id === person.data.id).has_manager_account, true);
+
+  const managerCookie = await login(email);
+  const detail = await api(`/api/projects/${project.data.id}/detail`, { cookie: managerCookie });
+  assert.equal(detail.status, 200);
+  assert.equal(detail.data.canManage, true);
+  assert.equal(detail.data.canViewDetails, true);
+
+  await api(`/api/projects/${project.data.id}/permanent`, { method: 'DELETE', cookie: adminCookie });
+  await api(`/api/users/${account.data.user.id}`, { method: 'DELETE', cookie: adminCookie });
+  await api(`/api/persons/${person.data.id}`, { method: 'DELETE', cookie: adminCookie });
+});

@@ -75,6 +75,7 @@ CREATE TABLE IF NOT EXISTS projects (
   status TEXT NOT NULL DEFAULT 'presales' CHECK (status IN ('presales', 'in_progress', 'completed', 'cancelled')),
   category TEXT,
   manager_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  manager_person_id TEXT REFERENCES persons(id) ON DELETE SET NULL,
   client TEXT NOT NULL DEFAULT '',
   start_date TEXT,
   end_date TEXT,
@@ -222,9 +223,9 @@ function seedDatabase(db) {
     'INSERT INTO users (id, email, password_hash, full_name, role, is_active, person_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
   );
   const insertProject = db.prepare(
-    `INSERT INTO projects (id, name, description, status, manager_user_id, client, start_date, end_date,
+    `INSERT INTO projects (id, name, description, status, manager_user_id, manager_person_id, client, start_date, end_date,
       budget_labor, budget_travel, budget_other, revenue, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   );
   const insertAssignment = db.prepare(
     'INSERT INTO project_assignments (id, project_id, person_id, planned_hours, created_at) VALUES (?, ?, ?, ?, ?)'
@@ -260,17 +261,17 @@ function seedDatabase(db) {
 
     insertProject.run(
       projectIds[0], '企业官网改版', '对公司官网进行整体视觉与交互升级',
-      'in_progress', managerUserId, '艾克米公司', monthDate(9, 15), monthDate(-2, 31),
+      'in_progress', managerUserId, personIds[0], '艾克米公司', monthDate(9, 15), monthDate(-2, 31),
       35000, 5000, 10000, 45000, now, now
     );
     insertProject.run(
       projectIds[1], '移动端应用开发', '为客户交付 iOS 与 Android 客户端',
-      'presales', null, '智流科技', monthDate(-1, 1), monthDate(-3, 31),
+      'presales', null, null, '智流科技', monthDate(-1, 1), monthDate(-3, 31),
       80000, 15000, 25000, 0, now, now
     );
     insertProject.run(
       projectIds[2], '云平台迁移', '将本地基础设施迁移至云平台',
-      'completed', managerUserId, '数联数据', monthDate(13, 1), monthDate(1, 28),
+      'completed', managerUserId, personIds[0], '数联数据', monthDate(13, 1), monthDate(1, 28),
       50000, 10000, 20000, 85000, now, now
     );
 
@@ -506,6 +507,22 @@ function migrateDatabase(db) {
     if (!projectColumns().includes('tax_rate')) {
       db.exec('ALTER TABLE projects ADD COLUMN tax_rate REAL NOT NULL DEFAULT 6');
     }
+  });
+
+  runMigration('010_project_manager_person', () => {
+    if (!projectColumns().includes('manager_person_id')) {
+      db.exec('ALTER TABLE projects ADD COLUMN manager_person_id TEXT REFERENCES persons(id) ON DELETE SET NULL');
+    }
+    db.exec(`
+      UPDATE projects
+      SET manager_person_id = (
+        SELECT u.person_id FROM users u
+        WHERE u.id = projects.manager_user_id
+        LIMIT 1
+      )
+      WHERE manager_person_id IS NULL AND manager_user_id IS NOT NULL
+    `);
+    db.exec('CREATE INDEX IF NOT EXISTS idx_projects_manager_person ON projects(manager_person_id)');
   });
 
   runMigration('009_soft_delete', () => {
