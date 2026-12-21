@@ -189,11 +189,23 @@ export function createApp({
       linked_manager_user_id: _linkedManagerUserId,
       ...rest
     } = row;
+    const coManagers = db.prepare(
+      `SELECT pcm.person_id, p.name,
+              EXISTS(
+                SELECT 1 FROM users u
+                WHERE u.person_id = p.id AND u.role = 'manager' AND u.is_active = 1
+              ) AS has_manager_account
+       FROM project_co_managers pcm
+       JOIN persons p ON p.id = pcm.person_id
+       WHERE pcm.project_id = ?
+       ORDER BY p.name COLLATE NOCASE`
+    ).all(row.id).map((manager) => ({ ...manager, has_manager_account: Boolean(manager.has_manager_account) }));
     return {
       ...rest,
       manager_user_id: row.manager_person_id
         ? (row.linked_manager_user_id ?? null)
         : (row.manager_user_id ?? null),
+      co_managers: coManagers,
       cost_sheet: costSheet,
       cost_sheet_version: row.cost_sheet_version ?? null,
       cost_sheet_updated_at: row.cost_sheet_updated_at ?? null,
@@ -226,6 +238,22 @@ export function createApp({
     return db.prepare(
       'SELECT id FROM users WHERE person_id = ? AND role = ? LIMIT 1'
     ).get(personId, 'manager')?.id ?? null;
+  }
+
+  function setProjectCoManagers(projectId, personIds, primaryPersonId) {
+    const ids = [...new Set((personIds || []).filter((id) => id && id !== primaryPersonId))];
+    db.exec('BEGIN');
+    try {
+      db.prepare('DELETE FROM project_co_managers WHERE project_id = ?').run(projectId);
+      const insert = db.prepare(
+        'INSERT OR IGNORE INTO project_co_managers (project_id, person_id, created_at) VALUES (?, ?, ?)'
+      );
+      for (const personId of ids) insert.run(projectId, personId, nowISO());
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
   }
 
   const projectWithManager = (id) => {
@@ -390,16 +418,50 @@ export function createApp({
     if (user.role !== 'admin') throw new HttpError(403, '仅管理员可以执行此操作');
   }
 
+  function getPrimaryProjectManager(projectId) {
+    return db.prepare(
+      'SELECT manager_person_id, manager_user_id FROM projects WHERE id = ? AND deleted_at IS NULL'
+    ).get(projectId);
+  }
+
+  function isPrimaryProjectManager(user, projectId) {
+    if (user.role !== 'manager') return false;
+    const project = getPrimaryProjectManager(projectId);
+    if (!project) return false;
+    return project.manager_person_id
+      ? project.manager_person_id === user.person_id
+      : project.manager_user_id === user.id;
+  }
+
+  function isProjectCoManager(user, projectId) {
+    if (user.role !== 'manager' || !user.person_id) return false;
+    return Boolean(db.prepare(
+      'SELECT 1 FROM project_co_managers WHERE project_id = ? AND person_id = ?'
+    ).get(projectId, user.person_id));
+  }
+
+  function isProjectManager(user, projectId) {
+    if (user.role === 'admin') return true;
+    return isPrimaryProjectManager(user, projectId) || isProjectCoManager(user, projectId);
+  }
+
   function requireProjectManager(user, projectId) {
     if (user.role === 'admin') return;
     if (user.role !== 'manager') throw new HttpError(403, '没有执行此操作的权限');
-    const project = db.prepare('SELECT manager_person_id, manager_user_id FROM projects WHERE id = ? AND deleted_at IS NULL').get(projectId);
+    const project = getPrimaryProjectManager(projectId);
     if (!project) throw new HttpError(404, '项目不存在');
-    const isOwner = project.manager_person_id
-      ? project.manager_person_id === user.person_id
-      : project.manager_user_id === user.id;
-    if (!isOwner) {
-      throw new HttpError(403, '只能管理自己负责的项目');
+    if (!isProjectManager(user, projectId)) {
+      throw new HttpError(403, '只能管理与自己相关的项目');
+    }
+  }
+
+  function requireProjectPrimary(user, projectId) {
+    if (user.role === 'admin') return;
+    if (user.role !== 'manager') throw new HttpError(403, '没有执行此操作的权限');
+    const project = getPrimaryProjectManager(projectId);
+    if (!project) throw new HttpError(404, '项目不存在');
+    if (!isPrimaryProjectManager(user, projectId)) {
+      throw new HttpError(403, '只有项目主负责人可以修改项目设置');
     }
   }
 
@@ -507,8 +569,14 @@ export function createApp({
     }
 
     if (user.role === 'manager') {
+      const coManagedProjectIds = new Set(
+        db.prepare('SELECT project_id FROM project_co_managers WHERE person_id = ?')
+          .all(user.person_id).map((row) => row.project_id)
+      );
       const ownedProjectIds = new Set(
-        allProjects.filter((p) => p.manager_person_id === user.person_id).map((p) => p.id)
+        allProjects
+          .filter((p) => p.manager_person_id === user.person_id || coManagedProjectIds.has(p.id))
+          .map((p) => p.id)
       );
       return {
         user,
@@ -679,6 +747,22 @@ export function createApp({
       } else {
         out.manager_person_id = null;
       }
+    }
+    if (body.co_manager_person_ids !== undefined) {
+      if (!Array.isArray(body.co_manager_person_ids)) throw new HttpError(400, '协作项目经理格式不正确');
+      const ids = [...new Set(body.co_manager_person_ids.filter(Boolean))];
+      for (const personId of ids) {
+        const person = db.prepare('SELECT id, role, is_active FROM persons WHERE id = ?').get(personId);
+        if (!person) throw new HttpError(400, '协作项目经理人员不存在');
+        if (!person.is_active) throw new HttpError(400, '协作项目经理已停用');
+        const managerAccount = db.prepare(
+          "SELECT id FROM users WHERE person_id = ? AND role = 'manager' AND is_active = 1 LIMIT 1"
+        ).get(person.id);
+        if (person.role !== 'project_manager' && !managerAccount) {
+          throw new HttpError(400, '协作人员不是项目经理');
+        }
+      }
+      out.co_manager_person_ids = ids;
     }
     if (has('client')) out.client = optionalString(body.client, { max: 200 });
     if (has('start_date')) out.start_date = optionalDate(body.start_date, '开始日期');
@@ -913,8 +997,8 @@ export function createApp({
       const projectFilters = ['p.deleted_at IS NULL'];
       const projectParams = [];
       if (user.role === 'manager') {
-        projectFilters.push('p.manager_person_id = ?');
-        projectParams.push(user.person_id);
+        projectFilters.push('(p.manager_person_id = ? OR EXISTS (SELECT 1 FROM project_co_managers pcm WHERE pcm.project_id = p.id AND pcm.person_id = ?))');
+        projectParams.push(user.person_id, user.person_id);
       }
       const projects = db.prepare(
         `${PROJECT_SELECT} WHERE ${projectFilters.join(' AND ')} ORDER BY p.created_at DESC`
@@ -954,8 +1038,8 @@ export function createApp({
       const projectFilters = ['p.deleted_at IS NULL'];
       const projectParams = [];
       if (user.role === 'manager') {
-        projectFilters.push('p.manager_person_id = ?');
-        projectParams.push(user.person_id);
+        projectFilters.push('(p.manager_person_id = ? OR EXISTS (SELECT 1 FROM project_co_managers pcm WHERE pcm.project_id = p.id AND pcm.person_id = ?))');
+        projectParams.push(user.person_id, user.person_id);
       }
       const activeProjectIds = db.prepare(
         `SELECT p.id FROM projects p WHERE ${projectFilters.join(' AND ')}`
@@ -1000,8 +1084,8 @@ export function createApp({
       const txFilters = ['t.deleted_at IS NULL', '(t.project_id IS NULL OR EXISTS (SELECT 1 FROM projects pj WHERE pj.id = t.project_id AND pj.deleted_at IS NULL))'];
       const txParams = [];
       if (user.role === 'manager') {
-        txFilters.push('t.project_id IN (SELECT p.id FROM projects p WHERE p.manager_person_id = ?)');
-        txParams.push(user.person_id);
+        txFilters.push('t.project_id IN (SELECT p.id FROM projects p WHERE (p.manager_person_id = ? OR EXISTS (SELECT 1 FROM project_co_managers pcm WHERE pcm.project_id = p.id AND pcm.person_id = ?)))');
+        txParams.push(user.person_id, user.person_id);
       } else if (user.role === 'employee') {
         txFilters.push('1 = 0');
       }
@@ -1014,8 +1098,8 @@ export function createApp({
         if (!user.person_id) tsFilters.push('1 = 0');
         else { tsFilters.push('ts.person_id = ?'); tsParams.push(user.person_id); }
       } else if (user.role === 'manager') {
-        tsFilters.push('ts.project_id IN (SELECT p.id FROM projects p WHERE p.manager_person_id = ?)');
-        tsParams.push(user.person_id);
+        tsFilters.push('ts.project_id IN (SELECT p.id FROM projects p WHERE (p.manager_person_id = ? OR EXISTS (SELECT 1 FROM project_co_managers pcm WHERE pcm.project_id = p.id AND pcm.person_id = ?)))');
+        tsParams.push(user.person_id, user.person_id);
       }
       const timesheets = db.prepare(
         `SELECT ts.* FROM timesheets ts WHERE ${tsFilters.join(' AND ')} ORDER BY ts.date DESC`
@@ -1300,6 +1384,7 @@ export function createApp({
         fields.budget_labor ?? 0, fields.budget_travel ?? 0, fields.budget_other ?? 0,
         fields.revenue ?? 0, fields.tax_rate ?? 6, now, now
       );
+      setProjectCoManagers(id, fields.co_manager_person_ids || [], fields.manager_person_id || null);
       if (fields.cost_sheet) saveCostSheetVersion(id, fields.cost_sheet, user.id, costSheetChangeReason);
       const createdProject = projectWithManager(id);
       writeAudit(req, user, 'project.create', 'project', id, { projectId: id, after: createdProject });
@@ -1329,7 +1414,8 @@ export function createApp({
       const project = projectWithManager(projectId);
       if (user.role === 'employee') ensureProjectAccess(user, projectId);
       const canManage = user.role === 'admin'
-        || (user.role === 'manager' && project.manager_person_id === user.person_id);
+        || (user.role === 'manager' && (project.manager_person_id === user.person_id
+          || project.co_managers.some((manager) => manager.person_id === user.person_id)));
       const canViewDetails = canManage || user.role === 'employee';
       if (!canViewDetails) {
         sendJson(res, 200, {
@@ -1437,7 +1523,7 @@ export function createApp({
       requireManager(user);
       const id = match[1];
       rowById('projects', id);
-      requireProjectManager(user, id);
+      requireProjectPrimary(user, id);
       const body = await readJson(req);
       const fields = parseProject(body, { partial: true });
       const costSheetChangeReason = optionalString(body.cost_sheet_change_reason, { max: 500 }) || '';
@@ -1446,10 +1532,20 @@ export function createApp({
       }
       if (fields.manager_person_id !== undefined) fields.manager_user_id = linkedManagerUserId(fields.manager_person_id);
       const costSheetJson = fields.cost_sheet;
+      const coManagerIds = fields.co_manager_person_ids;
       const beforeProject = projectWithManager(id);
       delete fields.cost_sheet;
+      delete fields.co_manager_person_ids;
       fields.updated_at = nowISO();
       updateRow('projects', id, fields);
+      if (coManagerIds !== undefined) {
+        setProjectCoManagers(id, coManagerIds, fields.manager_person_id !== undefined
+          ? fields.manager_person_id
+          : beforeProject.manager_person_id);
+      } else if (fields.manager_person_id) {
+        db.prepare('DELETE FROM project_co_managers WHERE project_id = ? AND person_id = ?')
+          .run(id, fields.manager_person_id);
+      }
       if (costSheetJson !== undefined && costSheetJson !== null) {
         saveCostSheetVersion(id, costSheetJson, user.id, costSheetChangeReason);
       }
@@ -1468,7 +1564,7 @@ export function createApp({
       requireManager(user);
       const id = match[1];
       rowById('projects', id);
-      requireProjectManager(user, id);
+      requireProjectPrimary(user, id);
       const beforeProject = projectWithManager(id);
       const body = await readJson(req);
       const reason = optionalString(body.delete_reason, { max: 500 }) || '';
@@ -1489,7 +1585,7 @@ export function createApp({
       const project = db.prepare('SELECT * FROM projects WHERE id = ? AND deleted_at IS NOT NULL').get(id);
       if (!project) throw new HttpError(404, '回收站中不存在该项目');
       if (user.role === 'manager' && project.manager_person_id !== user.person_id) {
-        throw new HttpError(403, '只能恢复自己负责的项目');
+        throw new HttpError(403, '只有项目主负责人可以恢复项目');
       }
       db.prepare('UPDATE projects SET deleted_at = NULL, deleted_by = NULL, delete_reason = \'\', updated_at = ? WHERE id = ?').run(nowISO(), id);
       const restored = projectWithManager(id);
@@ -1534,8 +1630,8 @@ export function createApp({
       const filters = ['t.deleted_at IS NULL', '(t.project_id IS NULL OR EXISTS (SELECT 1 FROM projects pj WHERE pj.id = t.project_id AND pj.deleted_at IS NULL))'];
       const params = [];
       if (user.role === 'manager') {
-        filters.push('t.project_id IN (SELECT p.id FROM projects p WHERE p.manager_person_id = ?)');
-        params.push(user.person_id);
+        filters.push('t.project_id IN (SELECT p.id FROM projects p WHERE (p.manager_person_id = ? OR EXISTS (SELECT 1 FROM project_co_managers pcm WHERE pcm.project_id = p.id AND pcm.person_id = ?)))');
+        params.push(user.person_id, user.person_id);
       }
       if (type === 'income' || type === 'expense') { filters.push('t.type = ?'); params.push(type); }
       if (projectId) { filters.push('t.project_id = ?'); params.push(projectId); }
@@ -1861,8 +1957,8 @@ export function createApp({
         filters.push('ts.person_id = ?');
         params.push(user.person_id);
       } else if (user.role === 'manager') {
-        filters.push('ts.project_id IN (SELECT p.id FROM projects p WHERE p.manager_person_id = ?)');
-        params.push(user.person_id);
+        filters.push('ts.project_id IN (SELECT p.id FROM projects p WHERE (p.manager_person_id = ? OR EXISTS (SELECT 1 FROM project_co_managers pcm WHERE pcm.project_id = p.id AND pcm.person_id = ?)))');
+        params.push(user.person_id, user.person_id);
       }
       if (projectId) { filters.push('ts.project_id = ?'); params.push(projectId); }
       if (personId) { filters.push('ts.person_id = ?'); params.push(personId); }
@@ -2087,9 +2183,13 @@ export function createApp({
       const params = [];
       let filters = type === 'project' ? 'p.deleted_at IS NOT NULL' : 't.deleted_at IS NOT NULL';
       if (user.role === 'manager') {
-        if (type === 'project') filters += ' AND p.manager_person_id = ?';
-        else filters += ' AND t.project_id IN (SELECT p.id FROM projects p WHERE p.manager_person_id = ?)';
-        params.push(user.person_id);
+        if (type === 'project') {
+          filters += ' AND p.manager_person_id = ?';
+          params.push(user.person_id);
+        } else {
+          filters += ' AND t.project_id IN (SELECT p.id FROM projects p WHERE (p.manager_person_id = ? OR EXISTS (SELECT 1 FROM project_co_managers pcm WHERE pcm.project_id = p.id AND pcm.person_id = ?)))';
+          params.push(user.person_id, user.person_id);
+        }
       }
       if (type === 'project') {
         const total = db.prepare(`SELECT COUNT(*) AS count FROM projects p WHERE ${filters}`).get(...params).count;

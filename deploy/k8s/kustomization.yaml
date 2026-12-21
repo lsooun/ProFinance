@@ -10,4 +10,4 @@ resources:
 images:
   - name: profinance
     newName: profinance
-    newTag: 20261218-manager-person
+    newTag: 20261221-co-managers

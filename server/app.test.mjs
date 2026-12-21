@@ -1142,3 +1142,56 @@ test('未开通账号的项目经理也可指定，开通账号后自动获得�
   await api(`/api/users/${account.data.user.id}`, { method: 'DELETE', cookie: adminCookie });
   await api(`/api/persons/${person.data.id}`, { method: 'DELETE', cookie: adminCookie });
 });
+
+test('项目支持主负责人和多个协作经理，协作经理可管理明细但不能修改项目设置', async () => {
+  const managerData = await api('/api/page-data', { cookie: managerCookie });
+  const primaryPersonId = managerData.data.user.person_id;
+  const email = `co.manager.${Date.now()}@company.com`;
+  const person = await api('/api/persons', {
+    method: 'POST', cookie: adminCookie,
+    body: { name: '协作经理测试', role: 'project_manager', email, phone: '', department: '交付部', is_active: true },
+  });
+  assert.equal(person.status, 201);
+  const account = await api('/api/users', {
+    method: 'POST', cookie: adminCookie,
+    body: { full_name: '协作经理测试', email, password: '123456', role: 'manager', person_id: person.data.id },
+  });
+  assert.equal(account.status, 201);
+  const coCookie = await login(email);
+
+  const project = await api('/api/projects', {
+    method: 'POST', cookie: adminCookie,
+    body: {
+      name: '多经理测试项目', description: '', status: 'presales', category: 'other',
+      manager_person_id: primaryPersonId, co_manager_person_ids: [person.data.id], revenue: 0,
+    },
+  });
+  assert.equal(project.status, 201);
+  assert.equal(project.data.manager_person_id, primaryPersonId);
+  assert.equal(project.data.co_managers.length, 1);
+  assert.equal(project.data.co_managers[0].person_id, person.data.id);
+
+  const detail = await api(`/api/projects/${project.data.id}/detail`, { cookie: coCookie });
+  assert.equal(detail.status, 200);
+  assert.equal(detail.data.canManage, true);
+  const patch = await api(`/api/projects/${project.data.id}`, {
+    method: 'PATCH', cookie: coCookie, body: { description: '协作经理不能改' },
+  });
+  assert.equal(patch.status, 403);
+  const tx = await api('/api/transactions', {
+    method: 'POST', cookie: coCookie,
+    body: {
+      project_id: project.data.id, type: 'expense', category: '办公',
+      description: '协作经理记账', amount: 1, transaction_date: '2026-12-18',
+    },
+  });
+  assert.equal(tx.status, 201);
+  const list = await api(`/api/transactions?project_id=${project.data.id}`, { cookie: coCookie });
+  assert.equal(list.status, 200);
+  assert.ok(list.data.items.some((item) => item.id === tx.data.id));
+
+  await api(`/api/projects/${project.data.id}`, { method: 'DELETE', cookie: adminCookie, body: { delete_reason: '测试清理' } });
+  await api(`/api/projects/${project.data.id}/permanent`, { method: 'DELETE', cookie: adminCookie });
+  await api(`/api/users/${account.data.user.id}`, { method: 'DELETE', cookie: adminCookie });
+  await api(`/api/persons/${person.data.id}`, { method: 'DELETE', cookie: adminCookie });
+});

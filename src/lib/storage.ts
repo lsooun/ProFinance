@@ -202,7 +202,7 @@ export function getProjectById(id: string): Project | null {
 }
 
 export async function createProject(
-  project: Omit<Project, 'id' | 'created_at' | 'updated_at' | 'manager_name' | 'manager_user_id'> & { manager_user_id?: string | null },
+  project: Omit<Project, 'id' | 'created_at' | 'updated_at' | 'manager_name' | 'manager_user_id' | 'co_managers'> & { manager_user_id?: string | null; co_manager_person_ids?: string[] },
 ): Promise<Project | null> {
   const result = await mutate<Project>('/api/projects', 'POST', project);
   if (!result) return null;
@@ -210,7 +210,7 @@ export async function createProject(
   return result;
 }
 
-export async function updateProject(id: string, updates: Partial<Project> & { cost_sheet_change_reason?: string }): Promise<Project | null> {
+export async function updateProject(id: string, updates: Partial<Project> & { cost_sheet_change_reason?: string; co_manager_person_ids?: string[] }): Promise<Project | null> {
   const result = await mutate<Project>(`/api/projects/${encodeURIComponent(id)}`, 'PATCH', updates);
   if (!result) return null;
   const store = data();
@@ -237,7 +237,8 @@ export async function deleteProject(id: string, reason = ''): Promise<boolean> {
 export function getManageableProjects(user: UserAccount): Project[] {
   if (user.role === 'admin') return getProjects();
   if (user.role === 'manager') {
-    return getProjects().filter((project) => project.manager_person_id === user.person_id);
+    return getProjects().filter((project) => project.manager_person_id === user.person_id
+      || project.co_managers.some((manager) => manager.person_id === user.person_id));
   }
   return getAccessibleProjects(user);
 }

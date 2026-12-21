@@ -116,11 +116,12 @@ export default function ProjectDetailPage({
     );
   }
 
-  const canViewDetails = user?.role === 'admin'
-    || user?.role === 'employee'
-    || (user?.role === 'manager' && project.manager_person_id === user.person_id);
-  const canManage = user?.role === 'admin'
-    || (user?.role === 'manager' && project.manager_person_id === user.person_id);
+  const isManagerOnProject = user?.role === 'manager' && (
+    project.manager_person_id === user.person_id
+    || project.co_managers.some((manager) => manager.person_id === user.person_id)
+  );
+  const canViewDetails = user?.role === 'admin' || user?.role === 'employee' || isManagerOnProject;
+  const canManage = user?.role === 'admin' || Boolean(isManagerOnProject);
 
   if (!canViewDetails) {
     const summary = projectFinancialsFromAggregates(project);
@@ -142,7 +143,8 @@ export default function ProjectDetailPage({
               {project.description && <p className="text-sm text-slate-500 max-w-2xl">{project.description}</p>}
               <div className="mt-4 flex flex-wrap items-center gap-4 text-sm text-slate-500">
                 {project.client && <span className="flex items-center gap-1.5"><Target className="w-4 h-4" /> {project.client}</span>}
-                {project.manager_name && <span className="flex items-center gap-1.5"><User className="w-4 h-4" /> {project.manager_name}</span>}
+                {project.manager_name && <span className="flex items-center gap-1.5"><User className="w-4 h-4" /> 主负责人：{project.manager_name}</span>}
+                {project.co_managers.length > 0 && <span>协作经理：{project.co_managers.map((manager) => manager.name).join('、')}</span>}
                 <span className="flex items-center gap-1.5"><Calendar className="w-4 h-4" /> {formatDate(project.start_date)} → {formatDate(project.end_date)}</span>
               </div>
             </div>
@@ -356,7 +358,8 @@ export default function ProjectDetailPage({
             {project.description && <p className="text-sm text-slate-500 max-w-2xl">{project.description}</p>}
             <div className="mt-4 flex flex-wrap items-center gap-4 text-sm text-slate-500">
               {project.client && <span className="flex items-center gap-1.5"><Target className="w-4 h-4" /> {project.client}</span>}
-              {project.manager_name && <span className="flex items-center gap-1.5"><User className="w-4 h-4" /> {project.manager_name}</span>}
+              {project.manager_name && <span className="flex items-center gap-1.5"><User className="w-4 h-4" /> 主负责人：{project.manager_name}</span>}
+                {project.co_managers.length > 0 && <span>协作经理：{project.co_managers.map((manager) => manager.name).join('、')}</span>}
               <span className="flex items-center gap-1.5"><Calendar className="w-4 h-4" /> {formatDate(project.start_date)} → {formatDate(project.end_date)}</span>
             </div>
           </div>

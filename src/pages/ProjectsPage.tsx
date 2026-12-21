@@ -322,7 +322,9 @@ export default function ProjectsPage({ onOpenProject }: { onOpenProject: (id: st
                       <span className="flex items-center gap-1"><Clock className="w-3 h-3" /> 我的工时 {formatHours(myActualHours)} / {formatHours(myPlannedHours)}</span>
                     )}
                     {canManage ? (
-                      <span>{project.manager_name || '未指定项目经理'}</span>
+                      <span title={project.co_managers.length ? `协作经理：${project.co_managers.map((manager) => manager.name).join('、')}` : undefined}>
+                        {project.manager_name || '未指定项目经理'}{project.co_managers.length > 0 ? ` · 协作 ${project.co_managers.length} 人` : ''}
+                      </span>
                     ) : (
                       <span>查看详情 →</span>
                     )}
@@ -403,6 +405,7 @@ function ProjectFormModal({
   const [managerId, setManagerId] = useState(
     project?.manager_person_id || (currentUserRole === 'manager' ? currentUserPersonId : ''),
   );
+  const [coManagerIds, setCoManagerIds] = useState<string[]>(project?.co_managers?.map((manager) => manager.person_id) || []);
   const [client, setClient] = useState(project?.client || '');
   const [startDate, setStartDate] = useState(project?.start_date || '');
   const [endDate, setEndDate] = useState(project?.end_date || '');
@@ -436,12 +439,13 @@ function ProjectFormModal({
     if (!name.trim()) { setError('项目名称不能为空'); return; }
     if (!project && !category) { setError('请选择项目分类'); return; }
     setSaving(true);
-    const payload: Omit<Project, 'id' | 'created_at' | 'updated_at' | 'manager_name' | 'manager_user_id'> & { manager_user_id?: string | null; cost_sheet_change_reason?: string } = {
+    const payload: Omit<Project, 'id' | 'created_at' | 'updated_at' | 'manager_name' | 'manager_user_id' | 'co_managers'> & { manager_user_id?: string | null; co_manager_person_ids?: string[]; cost_sheet_change_reason?: string } = {
       name: name.trim(),
       description,
       status,
       category: category || null,
       manager_person_id: currentUserRole === 'manager' ? currentUserPersonId : managerId || null,
+      co_manager_person_ids: coManagerIds.filter((id) => id !== (managerId || (currentUserRole === 'manager' ? currentUserPersonId : ''))),
       client,
       start_date: startDate || null,
       end_date: endDate || null,
@@ -508,7 +512,11 @@ function ProjectFormModal({
             </div>
           </div>
         ) : (
-          <Select label="项目经理" value={managerId} onChange={(e) => setManagerId(e.target.value)}>
+          <Select label="项目经理" value={managerId} onChange={(e) => {
+            const next = e.target.value;
+            setManagerId(next);
+            setCoManagerIds((ids) => ids.filter((id) => id !== next));
+          }}>
             <option value="">未指定项目经理</option>
             {managerOptions.map((manager) => (
               <option key={manager.id} value={manager.id}>
@@ -520,7 +528,27 @@ function ProjectFormModal({
             )}
           </Select>
         )}
-        <p className="text-xs text-slate-400 -mt-2">项目经理按人员档案管理；未开通登录账号也可先指定，后续开通 manager 账号后自动获得管理权限。</p>
+        <div>
+          <label className="block text-sm font-medium text-slate-700 mb-1.5">协作项目经理（可多选）</label>
+          {managerOptions.filter((manager) => manager.id !== (managerId || (currentUserRole === 'manager' ? currentUserPersonId : ''))).length === 0 ? (
+            <p className="text-xs text-slate-400">暂无可添加的协作项目经理</p>
+          ) : (
+            <div className="grid max-h-40 grid-cols-1 gap-1 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50 p-2 sm:grid-cols-2">
+              {managerOptions.filter((manager) => manager.id !== (managerId || (currentUserRole === 'manager' ? currentUserPersonId : ''))).map((manager) => (
+                <label key={manager.id} className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-sm text-slate-700 hover:bg-white">
+                  <input
+                    type="checkbox"
+                    checked={coManagerIds.includes(manager.id)}
+                    onChange={(e) => setCoManagerIds((ids) => e.target.checked ? [...new Set([...ids, manager.id])] : ids.filter((id) => id !== manager.id))}
+                    className="h-4 w-4 rounded border-slate-300 text-blue-600"
+                  />
+                  <span>{manager.full_name}{manager.has_manager_account ? '' : '（未开通项目经理账号）'}</span>
+                </label>
+              ))}
+            </div>
+          )}
+        </div>
+        <p className="text-xs text-slate-400 -mt-2">主负责人可编辑项目、调整项目经理和成员；协作经理可管理项目明细。未开通登录账号也可先指定，后续开通 manager 账号后自动获得管理权限。</p>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <Input label="开始日期" type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
           <Input label="结束日期" type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} />

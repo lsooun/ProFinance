@@ -228,6 +228,7 @@ export interface Project {
   manager_user_id: string | null;
   manager_person_id: string | null;
   manager_name: string | null;
+  co_managers: Array<{ person_id: string; name: string; has_manager_account: boolean }>;
   client: string;
   start_date: string | null;
   end_date: string | null;

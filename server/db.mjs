@@ -134,6 +134,15 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_project ON audit_logs(project_id);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_actor ON audit_logs(actor_user_id);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_entity ON audit_logs(entity_type, entity_id);
 
+CREATE TABLE IF NOT EXISTS project_co_managers (
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  person_id TEXT NOT NULL REFERENCES persons(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (project_id, person_id)
+);
+CREATE INDEX IF NOT EXISTS idx_project_co_managers_person ON project_co_managers(person_id);
+CREATE INDEX IF NOT EXISTS idx_project_co_managers_project ON project_co_managers(project_id);
+
 CREATE TABLE IF NOT EXISTS project_assignments (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -523,6 +532,19 @@ function migrateDatabase(db) {
       WHERE manager_person_id IS NULL AND manager_user_id IS NOT NULL
     `);
     db.exec('CREATE INDEX IF NOT EXISTS idx_projects_manager_person ON projects(manager_person_id)');
+  });
+
+  runMigration('011_project_co_managers', () => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS project_co_managers (
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        person_id TEXT NOT NULL REFERENCES persons(id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (project_id, person_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_project_co_managers_person ON project_co_managers(person_id);
+      CREATE INDEX IF NOT EXISTS idx_project_co_managers_project ON project_co_managers(project_id);
+    `);
   });
 
   runMigration('009_soft_delete', () => {
