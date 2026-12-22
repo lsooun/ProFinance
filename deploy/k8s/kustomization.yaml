@@ -10,4 +10,4 @@ resources:
 images:
   - name: profinance
     newName: profinance
-    newTag: 20261221-co-managers
+    newTag: 20261222-annual-management
