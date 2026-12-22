@@ -38,10 +38,10 @@ const NAV_ITEMS: NavItem[] = [
   { key: 'timesheets', label: '工时管理', icon: Clock },
   { key: 'personnel', label: '人员管理', icon: UserCog, managerUp: true },
   { key: 'reports', label: '统计报表', icon: FileBarChart, managerUp: true },
+  { key: 'annual', label: '年度管理', icon: CalendarRange, managerUp: true },
   { key: 'users', label: '账号管理', icon: Users, adminOnly: true },
   { key: 'audit', label: '审计日志', icon: ShieldCheck, adminOnly: true },
   { key: 'recycle', label: '回收站', icon: ArchiveRestore, managerUp: true },
-  { key: 'annual', label: '年度管理', icon: CalendarRange, managerUp: true },
 ];
 
 export default function AppLayout({
