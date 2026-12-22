@@ -1195,3 +1195,80 @@ test('项目支持主负责人和多个协作经理，协作经理可管理明�
   await api(`/api/users/${account.data.user.id}`, { method: 'DELETE', cookie: adminCookie });
   await api(`/api/persons/${person.data.id}`, { method: 'DELETE', cookie: adminCookie });
 });
+
+test('年度管理支持年度计划、年度汇总和年度关账', async () => {
+  const year = new Date().getFullYear();
+  const before = await api(`/api/annual-periods/${year}/overview`, { cookie: adminCookie });
+  assert.equal(before.status, 200);
+  assert.ok(Array.isArray(before.data.monthly));
+  assert.equal(before.data.monthly.length, 12);
+
+  const created = await api('/api/projects', {
+    method: 'POST', cookie: adminCookie,
+    body: {
+      name: '年度管理测试项目', description: '', status: 'presales', category: 'other',
+      revenue: 1000, contract_sign_date: `${year}-06-01`, start_date: `${year}-07-01`, end_date: `${year}-12-31`,
+    },
+  });
+  assert.equal(created.status, 201);
+  assert.equal(created.data.contract_sign_date, `${year}-06-01`);
+
+  const plan = await api(`/api/annual-periods/${year}/plans/${created.data.id}`, {
+    method: 'PUT', cookie: adminCookie,
+    body: { planned_contract: 800, planned_revenue: 700, budget_labor: 200, budget_travel: 50, budget_other: 50, remark: '年度测试' },
+  });
+  assert.equal(plan.status, 200);
+  assert.equal(plan.data.planned_revenue, 700);
+
+  const overview = await api(`/api/annual-periods/${year}/overview`, { cookie: adminCookie });
+  assert.equal(overview.status, 200);
+  assert.equal(overview.data.summary.annual.contractPlan, 800);
+  assert.equal(overview.data.summary.annual.revenuePlan, 700);
+  assert.equal(overview.data.summary.annual.plannedProfit, 400);
+  assert.ok(overview.data.summary.annual.contractNew >= 1000);
+  assert.ok(overview.data.summary.counts.plannedProjectCount >= 1);
+
+  const projects = await api(`/api/annual-periods/${year}/projects`, { cookie: adminCookie });
+  assert.equal(projects.status, 200);
+  const row = projects.data.items.find((item) => item.id === created.data.id);
+  assert.ok(row);
+  assert.equal(row.hasPlan, true);
+  assert.equal(row.plan.planned_contract, 800);
+
+  const close = await api(`/api/annual-periods/${year}/close`, { method: 'POST', cookie: adminCookie });
+  assert.equal(close.status, 200);
+  assert.equal(close.data.status, 'closed');
+
+  const blockedTx = await api('/api/transactions', {
+    method: 'POST', cookie: adminCookie,
+    body: { project_id: created.data.id, type: 'expense', category: '办公', description: '关账后', amount: 10, transaction_date: `${year}-06-02` },
+  });
+  assert.equal(blockedTx.status, 409);
+  const blockedPlan = await api(`/api/annual-periods/${year}/plans/${created.data.id}`, {
+    method: 'PUT', cookie: adminCookie, body: { planned_contract: 1 },
+  });
+  assert.equal(blockedPlan.status, 409);
+  const adminData = await api('/api/page-data', { cookie: adminCookie });
+  const blockedTimesheet = await api('/api/timesheets', {
+    method: 'POST', cookie: adminCookie,
+    body: { project_id: created.data.id, person_id: adminData.data.persons[0].id, date: `${year}-06-03`, hours: 1, description: '关账后' },
+  });
+  assert.equal(blockedTimesheet.status, 409);
+  const blockedInvoice = await api('/api/invoices', {
+    method: 'POST', cookie: adminCookie,
+    body: { project_id: created.data.id, date: `${year}-06-30`, stage: '关账测试', percentage: 10 },
+  });
+  assert.equal(blockedInvoice.status, 409);
+
+  const reopen = await api(`/api/annual-periods/${year}/reopen`, { method: 'POST', cookie: adminCookie });
+  assert.equal(reopen.status, 200);
+  assert.equal(reopen.data.status, 'open');
+  const tx = await api('/api/transactions', {
+    method: 'POST', cookie: adminCookie,
+    body: { project_id: created.data.id, type: 'expense', category: '办公', description: '反关账后', amount: 10, transaction_date: `${year}-06-02` },
+  });
+  assert.equal(tx.status, 201);
+
+  await api(`/api/projects/${created.data.id}`, { method: 'DELETE', cookie: adminCookie, body: { delete_reason: '年度测试清理' } });
+  await api(`/api/projects/${created.data.id}/permanent`, { method: 'DELETE', cookie: adminCookie });
+});

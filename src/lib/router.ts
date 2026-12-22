@@ -9,7 +9,8 @@ export type PageKey =
   | 'reports'
   | 'users'
   | 'audit'
-  | 'recycle';
+  | 'recycle'
+  | 'annual';
 
 const PAGES: PageKey[] = [
   'dashboard',
@@ -21,6 +22,7 @@ const PAGES: PageKey[] = [
   'users',
   'audit',
   'recycle',
+  'annual',
 ];
 
 export interface RouteState {

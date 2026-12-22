@@ -18,6 +18,7 @@ import {
   UserRound,
   ShieldCheck,
   ArchiveRestore,
+  CalendarRange,
 } from 'lucide-react';
 import { USER_ROLE_LABELS } from '@/types';
 import type { PageKey } from '@/lib/router';
@@ -40,6 +41,7 @@ const NAV_ITEMS: NavItem[] = [
   { key: 'users', label: '账号管理', icon: Users, adminOnly: true },
   { key: 'audit', label: '审计日志', icon: ShieldCheck, adminOnly: true },
   { key: 'recycle', label: '回收站', icon: ArchiveRestore, managerUp: true },
+  { key: 'annual', label: '年度管理', icon: CalendarRange, managerUp: true },
 ];
 
 export default function AppLayout({

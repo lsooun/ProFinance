@@ -8,8 +8,8 @@ import {
   STATUS_DOT_COLORS,
   type Project,
 } from '@/types';
-import { getDashboardData, getPersons } from '@/lib/storage';
-import type { DashboardData } from '@/types';
+import { getAnnualOverview, getDashboardData, getPersons } from '@/lib/storage';
+import type { AnnualOverview, DashboardData } from '@/types';
 import { useAuth } from '@/context/auth-context';
 import {
   DollarSign,
@@ -30,6 +30,8 @@ export default function DashboardPage({ onNavigate }: { onNavigate: (page: PageK
   const { profile } = useAuth();
   const [data, setData] = useState<DashboardData | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [annualYear, setAnnualYear] = useState(new Date().getFullYear());
+  const [annual, setAnnual] = useState<AnnualOverview | null>(null);
   const persons = getPersons();
   const isEmployee = profile?.role === 'employee';
   const isManager = profile?.role === 'manager';
@@ -41,6 +43,14 @@ export default function DashboardPage({ onNavigate }: { onNavigate: (page: PageK
       .catch(() => { if (active) setError('仪表盘加载失败，请稍后重试。'); });
     return () => { active = false; };
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    getAnnualOverview(annualYear)
+      .then((result) => { if (active) setAnnual(result); })
+      .catch(() => { if (active) setAnnual(null); });
+    return () => { active = false; };
+  }, [annualYear]);
 
   if (error) {
     return <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{error}</div>;
@@ -184,6 +194,51 @@ export default function DashboardPage({ onNavigate }: { onNavigate: (page: PageK
         <StatCard label="现金净额" value={formatCurrency(totalProfit)} icon={<Wallet className="w-5 h-5" />} color={totalProfit >= 0 ? 'blue' : 'rose'} />
         <StatCard label="预算总额" value={formatCurrency(totalBudget)} icon={<DollarSign className="w-5 h-5" />} color="amber" />
       </div>
+
+      {annual && (
+        <Card className="p-5">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">年度经营概览</h2>
+              <p className="mt-1 text-xs text-slate-500">年度数据按统计周期展示；上方累计数不随年度选择变化。</p>
+            </div>
+            <div className="flex items-center gap-2">
+              <select
+                value={annualYear}
+                onChange={(e) => setAnnualYear(Number(e.target.value))}
+                className="h-9 cursor-pointer rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-800 focus:border-blue-500 focus:ring-1 focus:ring-blue-500 focus:outline-none"
+                aria-label="选择年度"
+              >
+                {annual.years.map((item) => <option key={item} value={item}>{item} 年</option>)}
+                {!annual.years.includes(annualYear) && <option value={annualYear}>{annualYear} 年</option>}
+              </select>
+              <Button variant="ghost" size="sm" onClick={() => onNavigate('annual')}>年度管理 →</Button>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="rounded-lg border border-slate-200 p-3">
+              <p className="text-xs text-slate-500">本年回款</p>
+              <p className="mt-1 text-lg font-bold text-emerald-700">{formatCurrency(annual.summary.annual.cashIncome)}</p>
+              <p className="text-[11px] text-slate-400">累计 {formatCurrency(annual.summary.cumulative.cashIncome)}</p>
+            </div>
+            <div className="rounded-lg border border-slate-200 p-3">
+              <p className="text-xs text-slate-500">本年付款</p>
+              <p className="mt-1 text-lg font-bold text-rose-600">{formatCurrency(annual.summary.annual.cashExpense)}</p>
+              <p className="text-[11px] text-slate-400">累计 {formatCurrency(annual.summary.cumulative.cashExpense)}</p>
+            </div>
+            <div className="rounded-lg border border-slate-200 p-3">
+              <p className="text-xs text-slate-500">本年现金净额</p>
+              <p className={`mt-1 text-lg font-bold ${annual.summary.annual.cashNet >= 0 ? 'text-slate-900' : 'text-rose-600'}`}>{formatCurrency(annual.summary.annual.cashNet)}</p>
+              <p className="text-[11px] text-slate-400">累计 {formatCurrency(annual.summary.cumulative.cashNet)}</p>
+            </div>
+            <div className="rounded-lg border border-slate-200 p-3">
+              <p className="text-xs text-slate-500">本年新签合同</p>
+              <p className="mt-1 text-lg font-bold text-slate-900">{formatCurrency(annual.summary.annual.contractNew)}</p>
+              <p className="text-[11px] text-slate-400">累计合同 {formatCurrency(annual.summary.cumulative.contractTotal)}</p>
+            </div>
+          </div>
+        </Card>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <Card className="p-5 lg:col-span-2">

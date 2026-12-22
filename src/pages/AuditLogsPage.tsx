@@ -32,6 +32,10 @@ const ACTION_LABELS: Record<string, string> = {
   'account.delete': '删除账号',
   'attachment.upload': '上传文档',
   'attachment.delete': '删除文档',
+  'annual_plan.update': '维护年度计划',
+  'annual_period.targets_update': '更新年度目标',
+  'annual_period.close': '年度关账',
+  'annual_period.reopen': '年度反关账',
 };
 
 const ENTITY_LABELS: Record<string, string> = {
@@ -42,6 +46,7 @@ const ENTITY_LABELS: Record<string, string> = {
   person: '人员',
   user: '账号',
   attachment: '文档',
+  annual_period: '年度期间',
 };
 
 function actionLabel(action: string) {

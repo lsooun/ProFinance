@@ -409,6 +409,7 @@ function ProjectFormModal({
   const [client, setClient] = useState(project?.client || '');
   const [startDate, setStartDate] = useState(project?.start_date || '');
   const [endDate, setEndDate] = useState(project?.end_date || '');
+  const [contractSignDate, setContractSignDate] = useState(project?.contract_sign_date || '');
   const [budgetLabor, setBudgetLabor] = useState(project?.budget_labor?.toString() || '0');
   const [budgetTravel, setBudgetTravel] = useState(project?.budget_travel?.toString() || '0');
   const [budgetOther, setBudgetOther] = useState(project?.budget_other?.toString() || '0');
@@ -449,6 +450,7 @@ function ProjectFormModal({
       client,
       start_date: startDate || null,
       end_date: endDate || null,
+      contract_sign_date: contractSignDate || null,
       budget_labor: costSheetMode ? derived.budget_labor : parseFloat(budgetLabor) || 0,
       budget_travel: costSheetMode ? derived.budget_travel : parseFloat(budgetTravel) || 0,
       budget_other: costSheetMode ? derived.budget_other : parseFloat(budgetOther) || 0,
@@ -549,7 +551,8 @@ function ProjectFormModal({
           )}
         </div>
         <p className="text-xs text-slate-400 -mt-2">主负责人可编辑项目、调整项目经理和成员；协作经理可管理项目明细。未开通登录账号也可先指定，后续开通 manager 账号后自动获得管理权限。</p>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <Input label="签约日期" type="date" value={contractSignDate} onChange={(e) => setContractSignDate(e.target.value)} />
           <Input label="开始日期" type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
           <Input label="结束日期" type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} />
         </div>

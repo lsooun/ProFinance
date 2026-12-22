@@ -142,6 +142,80 @@ export interface ProjectDetailData {
   canViewDetails: boolean;
 }
 
+export interface AnnualPeriod {
+  year: number;
+  status: 'open' | 'closed';
+  target_contract: number;
+  target_revenue: number;
+  target_profit: number;
+  target_cash: number;
+  remark: string;
+  closed_at?: string | null;
+  closed_by?: string | null;
+}
+
+export interface AnnualPlan {
+  project_id: string;
+  year: number;
+  planned_contract: number;
+  planned_revenue: number;
+  budget_labor: number;
+  budget_travel: number;
+  budget_other: number;
+  remark: string;
+}
+
+export interface AnnualMonthlyRow {
+  month: number;
+  income: number;
+  expense: number;
+  net: number;
+  hours: number;
+  newContracts: number;
+}
+
+export interface AnnualOverview {
+  period: AnnualPeriod;
+  years: number[];
+  summary: {
+    annual: {
+      contractNew: number; contractPlan: number; revenuePlan: number; budgetPlan: number;
+      plannedProfit: number; cashIncome: number; cashExpense: number; cashNet: number;
+      hours: number; invoicePlan: number;
+    };
+    cumulative: {
+      contractTotal: number; budgetTotal: number; plannedProfit: number;
+      cashIncome: number; cashExpense: number; cashNet: number; hours: number;
+    };
+    counts: {
+      projectCount: number; plannedProjectCount: number; unplannedProjectCount: number;
+      newContractProjectCount: number; missingSignDateCount: number;
+    };
+  };
+  monthly: AnnualMonthlyRow[];
+}
+
+export interface AnnualProjectRow {
+  id: string;
+  name: string;
+  status: ProjectStatus;
+  manager_person_id: string | null;
+  manager_name: string | null;
+  co_managers: Array<{ person_id: string; name: string; has_manager_account: boolean }>;
+  contract_sign_date: string | null;
+  start_date: string | null;
+  end_date: string | null;
+  revenue: number;
+  budget: number;
+  annualIncome: number;
+  annualExpense: number;
+  annualCashNet: number;
+  annualHours: number;
+  plan: AnnualPlan | null;
+  plannedProfit: number | null;
+  hasPlan: boolean;
+}
+
 export interface DashboardData {
   projects: Project[];
   transactions: Transaction[];
@@ -232,6 +306,7 @@ export interface Project {
   client: string;
   start_date: string | null;
   end_date: string | null;
+  contract_sign_date: string | null;
   budget_labor: number;
   budget_travel: number;
   budget_other: number;

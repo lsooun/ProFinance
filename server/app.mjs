@@ -477,7 +477,7 @@ export function createApp({
   function buildBootstrap(user, { light = false } = {}) {
     const allPersons = db.prepare('SELECT * FROM persons ORDER BY name COLLATE NOCASE').all().map(mapPerson);
     const projectOptions = db.prepare(
-      `SELECT id, name, status, category, manager_user_id, manager_person_id, client, revenue, start_date, end_date
+      `SELECT id, name, status, category, manager_user_id, manager_person_id, client, revenue, contract_sign_date, start_date, end_date
        FROM projects WHERE deleted_at IS NULL ORDER BY created_at DESC`
     ).all();
     if (light) {
@@ -612,6 +612,205 @@ export function createApp({
       projectOptions,
       permissions: { canManage: true, isAdmin: true, canViewAllProjectStats: true },
     };
+  }
+
+  function annualYearFromDate(value) {
+    const year = Number.parseInt(String(value || '').slice(0, 4), 10);
+    return Number.isFinite(year) && year > 0 ? year : null;
+  }
+
+  function getAnnualPeriod(year) {
+    return db.prepare('SELECT * FROM annual_periods WHERE year = ?').get(year) || null;
+  }
+
+  function ensureAnnualPeriod(year) {
+    db.prepare(
+      `INSERT OR IGNORE INTO annual_periods (year, status, created_at, updated_at)
+       VALUES (?, 'open', ?, ?)`
+    ).run(year, nowISO(), nowISO());
+    return getAnnualPeriod(year);
+  }
+
+  function ensureYearWritable(year) {
+    if (!Number.isInteger(year)) throw new HttpError(400, '年度无效');
+    const period = getAnnualPeriod(year);
+    if (period?.status === 'closed') {
+      throw new HttpError(409, `${year} 年度已关账，无法修改数据`);
+    }
+  }
+
+  function ensureDateYearWritable(value, label = '日期') {
+    const year = annualYearFromDate(value);
+    if (!year) throw new HttpError(400, `${label}格式不正确`);
+    ensureYearWritable(year);
+  }
+
+  function accessibleAnnualProjects(user) {
+    if (user.role === 'admin') {
+      return db.prepare(`${PROJECT_SELECT} WHERE p.deleted_at IS NULL ORDER BY p.created_at DESC`).all().map(mapProject);
+    }
+    if (user.role !== 'manager' || !user.person_id) return [];
+    return db.prepare(
+      `${PROJECT_SELECT}
+       WHERE p.deleted_at IS NULL
+         AND (p.manager_person_id = ? OR EXISTS (
+           SELECT 1 FROM project_co_managers pcm WHERE pcm.project_id = p.id AND pcm.person_id = ?
+         ))
+       ORDER BY p.created_at DESC`
+    ).all(user.person_id, user.person_id).map(mapProject);
+  }
+
+  function annualPlanRows(year, projects) {
+    const rows = db.prepare('SELECT * FROM project_year_plans WHERE year = ?').all(year);
+    const allowed = new Set(projects.map((project) => project.id));
+    return new Map(rows.filter((row) => allowed.has(row.project_id)).map((row) => [row.project_id, row]));
+  }
+
+  function annualProjectPlannedProfit(plan) {
+    if (!plan) return 0;
+    return plan.planned_revenue - plan.budget_labor - plan.budget_travel - plan.budget_other;
+  }
+
+  function annualProjectCumulativeProfit(project) {
+    const cost = project.cost_sheet?.gross_margin;
+    if (typeof cost === 'number') return cost;
+    const budget = project.budget_labor + project.budget_travel + project.budget_other;
+    const netRevenue = project.revenue / (1 + (project.tax_rate || 0) / 100);
+    return netRevenue - budget;
+  }
+
+  function annualYears() {
+    const years = new Set([new Date().getFullYear()]);
+    const add = (sql) => {
+      for (const row of db.prepare(sql).all()) {
+        const year = Number(row.year);
+        if (Number.isFinite(year) && year > 0) years.add(year);
+      }
+    };
+    add('SELECT year FROM annual_periods');
+    add("SELECT DISTINCT substr(contract_sign_date, 1, 4) AS year FROM projects WHERE contract_sign_date IS NOT NULL AND deleted_at IS NULL");
+    add("SELECT DISTINCT substr(transaction_date, 1, 4) AS year FROM transactions WHERE deleted_at IS NULL");
+    add("SELECT DISTINCT substr(date, 1, 4) AS year FROM timesheets");
+    add("SELECT DISTINCT substr(date, 1, 4) AS year FROM invoice_plans");
+    add('SELECT DISTINCT year FROM project_year_plans');
+    return [...years].filter((year) => year >= 2000 && year <= 2100).sort((a, b) => b - a);
+  }
+
+  function annualPeriodSummary(year, user) {
+    const projects = accessibleAnnualProjects(user);
+    const projectIds = new Set(projects.map((project) => project.id));
+    const plans = annualPlanRows(year, projects);
+    const scopedFilter = (rows) => rows.filter((row) => {
+      if (row.project_id) return projectIds.has(row.project_id);
+      return user.role === 'admin';
+    });
+    const allTx = db.prepare('SELECT * FROM transactions WHERE deleted_at IS NULL').all();
+    const txInYear = scopedFilter(allTx.filter((row) => annualYearFromDate(row.transaction_date) === year));
+    const allTimesheets = db.prepare('SELECT * FROM timesheets').all();
+    const timesheetsInYear = scopedFilter(allTimesheets.filter((row) => annualYearFromDate(row.date) === year));
+    const allInvoices = db.prepare('SELECT * FROM invoice_plans').all();
+    const invoicesInYear = scopedFilter(allInvoices.filter((row) => annualYearFromDate(row.date) === year));
+    const annualPlans = [...plans.values()];
+    const plannedContract = annualPlans.reduce((sum, plan) => sum + plan.planned_contract, 0);
+    const plannedRevenue = annualPlans.reduce((sum, plan) => sum + plan.planned_revenue, 0);
+    const budgetPlan = annualPlans.reduce((sum, plan) => sum + plan.budget_labor + plan.budget_travel + plan.budget_other, 0);
+    const annualProfit = annualPlans.reduce((sum, plan) => sum + annualProjectPlannedProfit(plan), 0);
+    const annualIncome = txInYear.filter((row) => row.type === 'income').reduce((sum, row) => sum + row.amount, 0);
+    const annualExpense = txInYear.filter((row) => row.type === 'expense').reduce((sum, row) => sum + row.amount, 0);
+    const newContractProjects = projects.filter((project) => annualYearFromDate(project.contract_sign_date) === year);
+    const missingSignDateCount = projects.filter((project) => !project.contract_sign_date).length;
+    const unplannedProjects = projects.filter((project) => !plans.has(project.id));
+
+    const monthly = Array.from({ length: 12 }, (_, index) => {
+      const monthPrefix = `${year}-${String(index + 1).padStart(2, '0')}`;
+      const monthTx = txInYear.filter((row) => row.transaction_date.slice(0, 7) === monthPrefix);
+      const income = monthTx.filter((row) => row.type === 'income').reduce((sum, row) => sum + row.amount, 0);
+      const expense = monthTx.filter((row) => row.type === 'expense').reduce((sum, row) => sum + row.amount, 0);
+      const hours = timesheetsInYear.filter((row) => row.date.slice(0, 7) === monthPrefix).reduce((sum, row) => sum + row.hours, 0);
+      const newContracts = newContractProjects.filter((project) => project.contract_sign_date.slice(0, 7) === monthPrefix).reduce((sum, project) => sum + project.revenue, 0);
+      return { month: index + 1, income, expense, net: income - expense, hours, newContracts };
+    });
+
+    const cumulativeTx = allTx.filter((row) => row.project_id ? projectIds.has(row.project_id) : user.role === 'admin');
+    const cumulativeTimesheets = allTimesheets.filter((row) => projectIds.has(row.project_id));
+    const cumulativeIncome = cumulativeTx.filter((row) => row.type === 'income').reduce((sum, row) => sum + row.amount, 0);
+    const cumulativeExpense = cumulativeTx.filter((row) => row.type === 'expense').reduce((sum, row) => sum + row.amount, 0);
+
+    const period = getAnnualPeriod(year) || { year, status: 'open', target_contract: 0, target_revenue: 0, target_profit: 0, target_cash: 0, remark: '' };
+    return {
+      period,
+      years: annualYears(),
+      summary: {
+        annual: {
+          contractNew: newContractProjects.reduce((sum, project) => sum + project.revenue, 0),
+          contractPlan: plannedContract,
+          revenuePlan: plannedRevenue,
+          budgetPlan,
+          plannedProfit: annualProfit,
+          cashIncome: annualIncome,
+          cashExpense: annualExpense,
+          cashNet: annualIncome - annualExpense,
+          hours: timesheetsInYear.reduce((sum, row) => sum + row.hours, 0),
+          invoicePlan: invoicesInYear.reduce((sum, row) => sum + (row.percentage / 100) * (projects.find((project) => project.id === row.project_id)?.revenue || 0), 0),
+        },
+        cumulative: {
+          contractTotal: projects.reduce((sum, project) => sum + project.revenue, 0),
+          budgetTotal: projects.reduce((sum, project) => sum + project.budget_labor + project.budget_travel + project.budget_other, 0),
+          plannedProfit: projects.reduce((sum, project) => sum + annualProjectCumulativeProfit(project), 0),
+          cashIncome: cumulativeIncome,
+          cashExpense: cumulativeExpense,
+          cashNet: cumulativeIncome - cumulativeExpense,
+          hours: cumulativeTimesheets.reduce((sum, row) => sum + row.hours, 0),
+        },
+        counts: {
+          projectCount: projects.length,
+          plannedProjectCount: annualPlans.length,
+          unplannedProjectCount: unplannedProjects.length,
+          newContractProjectCount: newContractProjects.length,
+          missingSignDateCount,
+        },
+      },
+      monthly,
+    };
+  }
+
+  function annualProjectRows(year, user) {
+    const projects = accessibleAnnualProjects(user);
+    const plans = annualPlanRows(year, projects);
+    const transactions = db.prepare(
+      'SELECT * FROM transactions WHERE deleted_at IS NULL AND substr(transaction_date, 1, 4) = ?'
+    ).all(String(year));
+    const timesheets = db.prepare(
+      'SELECT * FROM timesheets WHERE substr(date, 1, 4) = ?'
+    ).all(String(year));
+    const allowed = new Set(projects.map((project) => project.id));
+    return projects.map((project) => {
+      const projectTx = transactions.filter((row) => row.project_id === project.id);
+      const annualIncome = projectTx.filter((row) => row.type === 'income').reduce((sum, row) => sum + row.amount, 0);
+      const annualExpense = projectTx.filter((row) => row.type === 'expense').reduce((sum, row) => sum + row.amount, 0);
+      const annualHours = timesheets.filter((row) => row.project_id === project.id).reduce((sum, row) => sum + row.hours, 0);
+      const plan = plans.get(project.id) || null;
+      return {
+        id: project.id,
+        name: project.name,
+        status: project.status,
+        manager_person_id: project.manager_person_id,
+        manager_name: project.manager_name,
+        co_managers: project.co_managers,
+        contract_sign_date: project.contract_sign_date,
+        start_date: project.start_date,
+        end_date: project.end_date,
+        revenue: project.revenue,
+        budget: project.budget_labor + project.budget_travel + project.budget_other,
+        annualIncome,
+        annualExpense,
+        annualCashNet: annualIncome - annualExpense,
+        annualHours,
+        plan,
+        plannedProfit: plan ? annualProjectPlannedProfit(plan) : null,
+        hasPlan: Boolean(plan),
+      };
+    });
   }
 
   async function login(req, res) {
@@ -767,6 +966,7 @@ export function createApp({
     if (has('client')) out.client = optionalString(body.client, { max: 200 });
     if (has('start_date')) out.start_date = optionalDate(body.start_date, '开始日期');
     if (has('end_date')) out.end_date = optionalDate(body.end_date, '结束日期');
+    if (has('contract_sign_date')) out.contract_sign_date = optionalDate(body.contract_sign_date, '签约日期');
     if (has('budget_labor')) out.budget_labor = optionalNumber(body.budget_labor, '人力预算');
     if (has('budget_travel')) out.budget_travel = optionalNumber(body.budget_travel, '差旅预算');
     if (has('budget_other')) out.budget_other = optionalNumber(body.budget_other, '其他预算');
@@ -911,6 +1111,7 @@ export function createApp({
     const url = new URL(req.url, 'http://localhost');
     const pathname = url.pathname;
     const method = req.method || 'GET';
+    let match;
 
     if (pathname === '/api/health' && method === 'GET') {
       sendJson(res, 200, { ok: true, time: nowISO() });
@@ -1061,6 +1262,142 @@ export function createApp({
       return true;
     }
 
+    if (pathname === '/api/annual-periods' && method === 'GET') {
+      requireManager(user);
+      const years = annualYears().map((year) => {
+        const period = getAnnualPeriod(year) || {
+          year, status: 'open', target_contract: 0, target_revenue: 0, target_profit: 0, target_cash: 0, remark: '',
+        };
+        return {
+          year, status: period.status, target_contract: period.target_contract,
+          target_revenue: period.target_revenue, target_profit: period.target_profit,
+          target_cash: period.target_cash, remark: period.remark,
+        };
+      });
+      sendJson(res, 200, { years });
+      return true;
+    }
+
+    match = pathname.match(/^\/api\/annual-periods\/(\d+)\/projects$/);
+    if (match && method === 'GET') {
+      requireManager(user);
+      const year = Number.parseInt(match[1], 10);
+      if (year < 2000 || year > 2100) throw new HttpError(400, '年度无效');
+      sendJson(res, 200, { year, items: annualProjectRows(year, user) });
+      return true;
+    }
+
+    match = pathname.match(/^\/api\/annual-periods\/(\d+)\/plans\/([^/]+)$/);
+    if (match && method === 'PUT') {
+      requireManager(user);
+      const year = Number.parseInt(match[1], 10);
+      const projectId = match[2];
+      if (year < 2000 || year > 2100) throw new HttpError(400, '年度无效');
+      const project = rowById('projects', projectId);
+      if (project.deleted_at) throw new HttpError(404, '项目不存在');
+      if (user.role === 'manager' && !isProjectManager(user, projectId)) {
+        throw new HttpError(403, '只能维护自己负责项目的年度计划');
+      }
+      ensureYearWritable(year);
+      const body = await readJson(req);
+      const number = (value, label) => {
+        if (value === undefined || value === '' || value === null) return 0;
+        const parsed = Number(value);
+        if (!Number.isFinite(parsed) || parsed < 0) throw new HttpError(400, `${label}必须为非负数`);
+        return parsed;
+      };
+      const existing = db.prepare('SELECT * FROM project_year_plans WHERE project_id = ? AND year = ?').get(projectId, year);
+      const fields = {
+        planned_contract: number(body.planned_contract, '年度合同计划'),
+        planned_revenue: number(body.planned_revenue, '年度收入计划'),
+        budget_labor: number(body.budget_labor, '年度人力预算'),
+        budget_travel: number(body.budget_travel, '年度差旅预算'),
+        budget_other: number(body.budget_other, '年度其他预算'),
+        remark: optionalString(body.remark, { max: 500 }),
+      };
+      const now = nowISO();
+      db.prepare(
+        `INSERT INTO project_year_plans (
+          project_id, year, planned_contract, planned_revenue, budget_labor, budget_travel, budget_other,
+          remark, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(project_id, year) DO UPDATE SET
+          planned_contract = excluded.planned_contract, planned_revenue = excluded.planned_revenue,
+          budget_labor = excluded.budget_labor, budget_travel = excluded.budget_travel,
+          budget_other = excluded.budget_other, remark = excluded.remark, updated_at = excluded.updated_at`
+      ).run(projectId, year, fields.planned_contract, fields.planned_revenue, fields.budget_labor,
+        fields.budget_travel, fields.budget_other, fields.remark, now, now);
+      const saved = db.prepare('SELECT * FROM project_year_plans WHERE project_id = ? AND year = ?').get(projectId, year);
+      writeAudit(req, user, 'annual_plan.update', 'project', projectId, {
+        projectId, before: existing || null,
+        after: { year, ...saved },
+      });
+      sendJson(res, 200, saved);
+      return true;
+    }
+
+    match = pathname.match(/^\/api\/annual-periods\/(\d+)\/targets$/);
+    if (match && method === 'PUT') {
+      requireAdmin(user);
+      const year = Number.parseInt(match[1], 10);
+      if (year < 2000 || year > 2100) throw new HttpError(400, '年度无效');
+      ensureAnnualPeriod(year);
+      ensureYearWritable(year);
+      const body = await readJson(req);
+      const number = (value, label) => {
+        const parsed = Number(value ?? 0);
+        if (!Number.isFinite(parsed) || parsed < 0) throw new HttpError(400, `${label}必须为非负数`);
+        return parsed;
+      };
+      const before = getAnnualPeriod(year);
+      const targets = {
+        target_contract: number(body.target_contract, '年度合同目标'),
+        target_revenue: number(body.target_revenue, '年度收入目标'),
+        target_profit: number(body.target_profit, '年度利润目标'),
+        target_cash: number(body.target_cash, '年度回款目标'),
+        remark: optionalString(body.remark, { max: 1000 }),
+      };
+      db.prepare(
+        `UPDATE annual_periods SET target_contract = ?, target_revenue = ?, target_profit = ?, target_cash = ?,
+           remark = ?, updated_at = ? WHERE year = ?`
+      ).run(targets.target_contract, targets.target_revenue, targets.target_profit, targets.target_cash,
+        targets.remark, nowISO(), year);
+      writeAudit(req, user, 'annual_period.targets_update', 'annual_period', String(year), {
+        before, after: { year, ...targets },
+      });
+      sendJson(res, 200, getAnnualPeriod(year));
+      return true;
+    }
+
+    match = pathname.match(/^\/api\/annual-periods\/(\d+)\/(close|reopen)$/);
+    if (match && method === 'POST') {
+      requireAdmin(user);
+      const year = Number.parseInt(match[1], 10);
+      if (year < 2000 || year > 2100) throw new HttpError(400, '年度无效');
+      ensureAnnualPeriod(year);
+      const closing = match[2] === 'close';
+      db.prepare(
+        `UPDATE annual_periods
+         SET status = ?, closed_at = ?, closed_by = ?, updated_at = ?
+         WHERE year = ?`
+      ).run(closing ? 'closed' : 'open', closing ? nowISO() : null, closing ? user.id : null, nowISO(), year);
+      writeAudit(req, user, closing ? 'annual_period.close' : 'annual_period.reopen', 'annual_period', String(year), {
+        after: { year, status: closing ? 'closed' : 'open' },
+      });
+      sendJson(res, 200, getAnnualPeriod(year));
+      return true;
+    }
+
+    match = pathname.match(/^\/api\/annual-periods\/(\d+)(?:\/overview)?$/);
+    if (match && method === 'GET') {
+      requireManager(user);
+      const year = Number.parseInt(match[1], 10);
+      if (year < 2000 || year > 2100) throw new HttpError(400, '年度无效');
+      ensureAnnualPeriod(year);
+      sendJson(res, 200, annualPeriodSummary(year, user));
+      return true;
+    }
+
     if (pathname === '/api/dashboard' && method === 'GET') {
       const filters = ['p.deleted_at IS NULL'];
       const params = [];
@@ -1191,7 +1528,7 @@ export function createApp({
       return true;
     }
 
-    let match = pathname.match(/^\/api\/users\/([^/]+)\/reset-token$/);
+    match = pathname.match(/^\/api\/users\/([^/]+)\/reset-token$/);
     if (match && method === 'POST') {
       requireAdmin(user);
       const target = userById(match[1]);
@@ -1370,17 +1707,18 @@ export function createApp({
       const fields = parseProject(body);
       const costSheetChangeReason = optionalString(body.cost_sheet_change_reason, { max: 500 }) || '初始版本';
       if (!fields.category) throw new HttpError(400, '请选择项目分类');
+      if (fields.contract_sign_date) ensureDateYearWritable(fields.contract_sign_date, '签约日期');
       if (user.role === 'manager') fields.manager_person_id = user.person_id;
       if (fields.manager_person_id !== undefined) fields.manager_user_id = linkedManagerUserId(fields.manager_person_id);
       const id = randomUUID();
       const now = nowISO();
       db.prepare(
-        `INSERT INTO projects (id, name, description, status, category, manager_user_id, manager_person_id, client, start_date, end_date,
+        `INSERT INTO projects (id, name, description, status, category, manager_user_id, manager_person_id, client, start_date, end_date, contract_sign_date,
           budget_labor, budget_travel, budget_other, revenue, tax_rate, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(
         id, fields.name, fields.description ?? '', fields.status ?? 'presales', fields.category,
-        fields.manager_user_id ?? null, fields.manager_person_id ?? null, fields.client ?? '', fields.start_date ?? null, fields.end_date ?? null,
+        fields.manager_user_id ?? null, fields.manager_person_id ?? null, fields.client ?? '', fields.start_date ?? null, fields.end_date ?? null, fields.contract_sign_date ?? null,
         fields.budget_labor ?? 0, fields.budget_travel ?? 0, fields.budget_other ?? 0,
         fields.revenue ?? 0, fields.tax_rate ?? 6, now, now
       );
@@ -1527,6 +1865,13 @@ export function createApp({
       const body = await readJson(req);
       const fields = parseProject(body, { partial: true });
       const costSheetChangeReason = optionalString(body.cost_sheet_change_reason, { max: 500 }) || '';
+      if (fields.contract_sign_date !== undefined && fields.contract_sign_date !== null) {
+        ensureDateYearWritable(fields.contract_sign_date, '签约日期');
+      }
+      const previousSignDate = db.prepare('SELECT contract_sign_date FROM projects WHERE id = ?').get(id)?.contract_sign_date;
+      if (fields.contract_sign_date !== undefined && previousSignDate) {
+        ensureDateYearWritable(previousSignDate, '原签约日期');
+      }
       if (user.role === 'manager' && fields.manager_person_id !== undefined && fields.manager_person_id !== user.person_id) {
         throw new HttpError(403, '项目经理不能将项目转交给其他人');
       }
@@ -1693,6 +2038,7 @@ export function createApp({
       requireManager(user);
       const body = await readJson(req);
       const fields = parseTransaction(body);
+      ensureDateYearWritable(fields.transaction_date, '交易日期');
       if (user.role === 'manager') {
         if (!fields.project_id) throw new HttpError(403, '项目经理只能为负责的项目记账');
         requireProjectManager(user, fields.project_id);
@@ -1737,6 +2083,8 @@ export function createApp({
         requireProjectManager(user, existing.project_id);
       }
       const fields = parseTransaction(await readJson(req), { partial: true });
+      ensureDateYearWritable(existing.transaction_date, '交易日期');
+      ensureDateYearWritable(fields.transaction_date ?? existing.transaction_date, '交易日期');
       const nextType = fields.type ?? existing.type;
       const nextProjectId = fields.project_id !== undefined ? fields.project_id : existing.project_id;
       if (user.role === 'manager') {
@@ -1793,6 +2141,7 @@ export function createApp({
       }
       const body = await readJson(req);
       const reason = optionalString(body.delete_reason, { max: 500 }) || '';
+      ensureDateYearWritable(existing.transaction_date, '交易日期');
       db.prepare(
         'UPDATE transactions SET deleted_at = ?, deleted_by = ?, delete_reason = ? WHERE id = ?'
       ).run(nowISO(), user.id, reason, id);
@@ -1810,6 +2159,7 @@ export function createApp({
       const id = match[1];
       const existing = db.prepare('SELECT * FROM transactions WHERE id = ? AND deleted_at IS NOT NULL').get(id);
       if (!existing) throw new HttpError(404, '回收站中不存在该收支记录');
+      ensureDateYearWritable(existing.transaction_date, '交易日期');
       if (user.role === 'manager') {
         if (!existing.project_id) throw new HttpError(403, '只能恢复自己负责项目的收支');
         requireProjectManager(user, existing.project_id);
@@ -1829,6 +2179,7 @@ export function createApp({
       const id = match[1];
       const existing = rowById('transactions', id);
       if (!existing.deleted_at) throw new HttpError(400, '只能永久删除回收站中的收支记录');
+      ensureDateYearWritable(existing.transaction_date, '交易日期');
       db.prepare('DELETE FROM transactions WHERE id = ?').run(id);
       writeAudit(req, user, 'transaction.purge', 'transaction', id, {
         projectId: existing.project_id, before: existing,
@@ -1988,6 +2339,7 @@ export function createApp({
     if (pathname === '/api/timesheets' && method === 'POST') {
       const body = await readJson(req);
       const fields = parseTimesheet(body, user);
+      ensureDateYearWritable(fields.date, '日期');
       const id = randomUUID();
       db.prepare(
         'INSERT INTO timesheets (id, project_id, person_id, date, hours, description, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
@@ -2011,6 +2363,8 @@ export function createApp({
         throw new HttpError(403, '只能修改自己的工时记录');
       }
       const fields = parseTimesheet(await readJson(req), user, { partial: true, existing });
+      ensureDateYearWritable(existing.date, '日期');
+      ensureDateYearWritable(fields.date ?? existing.date, '日期');
       const updatedTimesheet = updateRow('timesheets', id, fields);
       writeAudit(req, user, 'timesheet.update', 'timesheet', id, {
         projectId: updatedTimesheet.project_id, before: existing, after: updatedTimesheet,
@@ -2025,6 +2379,7 @@ export function createApp({
         throw new HttpError(403, '只能删除自己的工时记录');
       }
       if (user.role === 'manager') requireProjectManager(user, existing.project_id);
+      ensureDateYearWritable(existing.date, '日期');
       db.prepare('DELETE FROM timesheets WHERE id = ?').run(id);
       writeAudit(req, user, 'timesheet.delete', 'timesheet', id, {
         projectId: existing.project_id, before: existing,
@@ -2040,6 +2395,8 @@ export function createApp({
       rowById('projects', projectId);
       requireProjectManager(user, projectId);
       if (!INVOICE_STATUSES.includes(body.status ?? 'unbilled')) throw new HttpError(400, '回款状态无效');
+      const invoiceDate = requiredDate(body.date, '日期');
+      ensureDateYearWritable(invoiceDate, '日期');
       const percentage = requiredNumber(body.percentage, '比例', { min: 1, max: 100 });
       const used = db.prepare(
         'SELECT COALESCE(SUM(percentage), 0) AS total FROM invoice_plans WHERE project_id = ?'
@@ -2051,7 +2408,7 @@ export function createApp({
       db.prepare(
         'INSERT INTO invoice_plans (id, project_id, date, stage, percentage, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
       ).run(
-        id, projectId, requiredDate(body.date, '日期'), requiredString(body.stage, '阶段', { max: 120 }),
+        id, projectId, invoiceDate, requiredString(body.stage, '阶段', { max: 120 }),
         percentage, body.status ?? 'unbilled', nowISO()
       );
       const createdInvoice = rowById('invoice_plans', id);
@@ -2073,6 +2430,8 @@ export function createApp({
         fields.status = body.status;
       }
       if (body.date !== undefined) fields.date = requiredDate(body.date, '日期');
+      ensureDateYearWritable(existing.date, '日期');
+      if (fields.date !== undefined) ensureDateYearWritable(fields.date, '日期');
       if (body.stage !== undefined) fields.stage = requiredString(body.stage, '阶段', { max: 120 });
       if (body.percentage !== undefined) {
         const percentage = requiredNumber(body.percentage, '比例', { min: 1, max: 100 });
@@ -2092,6 +2451,7 @@ export function createApp({
       const id = match[1];
       const existingInvoice = rowById('invoice_plans', id);
       requireProjectManager(user, existingInvoice.project_id);
+      ensureDateYearWritable(existingInvoice.date, '日期');
       db.prepare('UPDATE transactions SET invoice_plan_id = NULL WHERE invoice_plan_id = ?').run(id);
       const deletedInvoice = rowById('invoice_plans', id);
       db.prepare('DELETE FROM invoice_plans WHERE id = ?').run(id);

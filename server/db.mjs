@@ -79,6 +79,7 @@ CREATE TABLE IF NOT EXISTS projects (
   client TEXT NOT NULL DEFAULT '',
   start_date TEXT,
   end_date TEXT,
+  contract_sign_date TEXT,
   budget_labor REAL NOT NULL DEFAULT 0,
   budget_travel REAL NOT NULL DEFAULT 0,
   budget_other REAL NOT NULL DEFAULT 0,
@@ -143,6 +144,35 @@ CREATE TABLE IF NOT EXISTS project_co_managers (
 CREATE INDEX IF NOT EXISTS idx_project_co_managers_person ON project_co_managers(person_id);
 CREATE INDEX IF NOT EXISTS idx_project_co_managers_project ON project_co_managers(project_id);
 
+CREATE TABLE IF NOT EXISTS annual_periods (
+  year INTEGER PRIMARY KEY,
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'closed')),
+  target_contract REAL NOT NULL DEFAULT 0,
+  target_revenue REAL NOT NULL DEFAULT 0,
+  target_profit REAL NOT NULL DEFAULT 0,
+  target_cash REAL NOT NULL DEFAULT 0,
+  remark TEXT NOT NULL DEFAULT '',
+  closed_at TEXT,
+  closed_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS project_year_plans (
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  year INTEGER NOT NULL,
+  planned_contract REAL NOT NULL DEFAULT 0,
+  planned_revenue REAL NOT NULL DEFAULT 0,
+  budget_labor REAL NOT NULL DEFAULT 0,
+  budget_travel REAL NOT NULL DEFAULT 0,
+  budget_other REAL NOT NULL DEFAULT 0,
+  remark TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (project_id, year)
+);
+CREATE INDEX IF NOT EXISTS idx_project_year_plans_year ON project_year_plans(year);
+
 CREATE TABLE IF NOT EXISTS project_assignments (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -181,8 +211,8 @@ CREATE TABLE IF NOT EXISTS timesheets (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_timesheets_project ON timesheets(project_id);
-CREATE INDEX IF NOT EXISTS idx_timesheets_person ON timesheets(person_id);
 CREATE INDEX IF NOT EXISTS idx_timesheets_date ON timesheets(date);
+CREATE INDEX IF NOT EXISTS idx_timesheets_person ON timesheets(person_id);
 
 CREATE TABLE IF NOT EXISTS invoice_plans (
   id TEXT PRIMARY KEY,
@@ -544,6 +574,45 @@ function migrateDatabase(db) {
       );
       CREATE INDEX IF NOT EXISTS idx_project_co_managers_person ON project_co_managers(person_id);
       CREATE INDEX IF NOT EXISTS idx_project_co_managers_project ON project_co_managers(project_id);
+    `);
+  });
+
+  runMigration('012_annual_management', () => {
+    if (!projectColumns().includes('contract_sign_date')) {
+      db.exec('ALTER TABLE projects ADD COLUMN contract_sign_date TEXT');
+    }
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS annual_periods (
+        year INTEGER PRIMARY KEY,
+        status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'closed')),
+        target_contract REAL NOT NULL DEFAULT 0,
+        target_revenue REAL NOT NULL DEFAULT 0,
+        target_profit REAL NOT NULL DEFAULT 0,
+        target_cash REAL NOT NULL DEFAULT 0,
+        remark TEXT NOT NULL DEFAULT '',
+        closed_at TEXT,
+        closed_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS project_year_plans (
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        year INTEGER NOT NULL,
+        planned_contract REAL NOT NULL DEFAULT 0,
+        planned_revenue REAL NOT NULL DEFAULT 0,
+        budget_labor REAL NOT NULL DEFAULT 0,
+        budget_travel REAL NOT NULL DEFAULT 0,
+        budget_other REAL NOT NULL DEFAULT 0,
+        remark TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (project_id, year)
+      );
+      CREATE INDEX IF NOT EXISTS idx_project_year_plans_year ON project_year_plans(year);
+      CREATE INDEX IF NOT EXISTS idx_projects_contract_sign_date ON projects(contract_sign_date);
+      CREATE INDEX IF NOT EXISTS idx_transactions_date ON transactions(transaction_date);
+      CREATE INDEX IF NOT EXISTS idx_timesheets_date ON timesheets(date);
+      CREATE INDEX IF NOT EXISTS idx_invoice_plans_date ON invoice_plans(date);
     `);
   });
 

@@ -1,5 +1,8 @@
 import type {
   AttachmentCategory,
+  AnnualOverview,
+  AnnualPeriod,
+  AnnualProjectRow,
   AuditLogPage,
   DashboardData,
   ProjectDetailData,
@@ -647,6 +650,37 @@ export async function purgeProject(id: string): Promise<boolean> {
 export async function purgeTransaction(id: string): Promise<boolean> {
   const result = await apiRequest<{ ok: boolean }>(`/api/transactions/${encodeURIComponent(id)}/permanent`, { method: 'DELETE' });
   return Boolean(result.ok);
+}
+
+// ===== Annual management =====
+
+export async function getAnnualPeriods(): Promise<{ years: AnnualPeriod[] }> {
+  return apiRequest('/api/annual-periods');
+}
+
+export async function getAnnualOverview(year: number): Promise<AnnualOverview> {
+  return apiRequest(`/api/annual-periods/${year}/overview`);
+}
+
+export async function getAnnualProjects(year: number): Promise<{ year: number; items: AnnualProjectRow[] }> {
+  return apiRequest(`/api/annual-periods/${year}/projects`);
+}
+
+export async function saveAnnualPlan(year: number, projectId: string, plan: {
+  planned_contract: number; planned_revenue: number; budget_labor: number;
+  budget_travel: number; budget_other: number; remark: string;
+}) {
+  return apiRequest(`/api/annual-periods/${year}/plans/${encodeURIComponent(projectId)}`, { method: 'PUT', body: plan });
+}
+
+export async function saveAnnualTargets(year: number, targets: {
+  target_contract: number; target_revenue: number; target_profit: number; target_cash: number; remark: string;
+}) {
+  return apiRequest(`/api/annual-periods/${year}/targets`, { method: 'PUT', body: targets });
+}
+
+export async function setAnnualClosed(year: number, closing: boolean) {
+  return apiRequest(`/api/annual-periods/${year}/${closing ? 'close' : 'reopen'}`, { method: 'POST' });
 }
 
 // ===== Audit logs =====
