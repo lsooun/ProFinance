@@ -22,7 +22,7 @@ import {
 import { useAuth } from '@/context/auth-context';
 import {
   Plus, FolderKanban, Search, Pencil, Trash2, Filter, X,
-  DollarSign, TrendingUp, AlertCircle, Clock, Briefcase,
+  DollarSign, TrendingUp, AlertCircle, Clock, Briefcase, CalendarDays,
 } from 'lucide-react';
 
 const ALL_STATUSES: ProjectStatus[] = ['presales', 'in_progress', 'completed', 'cancelled'];
@@ -36,6 +36,8 @@ export default function ProjectsPage({ onOpenProject }: { onOpenProject: (id: st
     status_counts: Partial<Record<ProjectStatus, number>>;
     my_hours?: number;
   }>({ contract: 0, income: 0, expense: 0, status_counts: {}, my_hours: 0 });
+  const [annualYear, setAnnualYear] = useState(new Date().getFullYear());
+  const [annualYears, setAnnualYears] = useState<number[]>([]);
   const [managerOptions, setManagerOptions] = useState<ManagerOption[]>(getManagerOptions());
   const canManage = user?.role === 'admin' || user?.role === 'manager';
   const [search, setSearch] = useState('');
@@ -68,18 +70,20 @@ export default function ProjectsPage({ onOpenProject }: { onOpenProject: (id: st
         search: search.trim() || undefined,
         category: categoryFilter || undefined,
         statuses: selectedStatuses.length ? selectedStatuses : undefined,
+        year: canManage ? annualYear : undefined,
       })
         .then((result) => {
           if (!active) return;
           setProjects(result.items);
           setTotal(result.total);
           setSummary(result.summary);
+          if (result.annual_years) setAnnualYears(result.annual_years);
         })
         .catch(() => { if (active) setLoadError('项目加载失败，请稍后重试。'); })
         .finally(() => { if (active) setLoading(false); });
     }, 180);
     return () => { active = false; window.clearTimeout(timer); };
-  }, [page, pageSize, search, categoryFilter, selectedStatuses, refreshKey]);
+  }, [page, pageSize, search, categoryFilter, selectedStatuses, refreshKey, annualYear, canManage]);
 
   function reload() {
     setRefreshKey((key) => key + 1);
@@ -92,6 +96,7 @@ export default function ProjectsPage({ onOpenProject }: { onOpenProject: (id: st
   const myActiveProjects = summary.status_counts.in_progress ?? 0;
   const myTotalHours = summary.my_hours ?? 0;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const annualYearOptions = Array.from(new Set([annualYear, ...annualYears])).sort((a, b) => b - a);
 
   function toggleStatus(status: ProjectStatus) {
     setPage(1);
@@ -163,6 +168,21 @@ export default function ProjectsPage({ onOpenProject }: { onOpenProject: (id: st
           ))}
           <option value="unclassified">未分类</option>
         </select>
+
+        {canManage && (
+          <div className="flex items-center gap-1.5">
+            <CalendarDays className="w-4 h-4 text-slate-400" aria-hidden="true" />
+            <span className="text-xs text-slate-500">年度摘要</span>
+            <select
+              value={annualYear}
+              onChange={(e) => { setAnnualYear(Number(e.target.value)); setPage(1); }}
+              className="h-10 cursor-pointer rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-700 focus:border-blue-500 focus:ring-1 focus:ring-blue-500 focus:outline-none"
+              aria-label="选择年度摘要年份"
+            >
+              {annualYearOptions.map((year) => <option key={year} value={year}>{year} 年</option>)}
+            </select>
+          </div>
+        )}
 
         <div className="flex items-center gap-2 flex-wrap">
           <div className="flex items-center gap-1.5 text-xs text-slate-500">
@@ -300,6 +320,39 @@ export default function ProjectsPage({ onOpenProject }: { onOpenProject: (id: st
                         <span className="text-slate-500">项目周期</span>
                         <span className="text-slate-700">{formatDate(project.start_date)} — {formatDate(project.end_date)}</span>
                       </div>
+                    </div>
+                  )}
+
+                  {canManage && project.annual && (
+                    <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2.5">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-medium text-slate-600">{project.annual.year} 年度摘要</span>
+                        {project.annual.hasPlan ? (
+                          <span className="text-slate-400">年度计划合同 {formatCurrency(project.annual.plan?.planned_contract ?? 0)}</span>
+                        ) : (
+                          <span className="text-amber-600">未编制年度计划</span>
+                        )}
+                      </div>
+                      <dl className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <dt className="text-slate-500" title="按交易日期归属年度">本年回款</dt>
+                          <dd className="font-medium text-emerald-600">{formatCurrency(project.annual.income)}</dd>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <dt className="text-slate-500" title="按项目签约日期归属年度">本年新签合同</dt>
+                          <dd className="font-medium text-slate-900">{formatCurrency(project.annual.newContract)}</dd>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <dt className="text-slate-500" title="按交易日期归属年度">本年付款</dt>
+                          <dd className="font-medium text-rose-600">{formatCurrency(project.annual.expense)}</dd>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <dt className="text-slate-500">年度计划收入</dt>
+                          <dd className="font-medium text-slate-700">
+                            {project.annual.hasPlan ? formatCurrency(project.annual.plan?.planned_revenue ?? 0) : '—'}
+                          </dd>
+                        </div>
+                      </dl>
                     </div>
                   )}
 

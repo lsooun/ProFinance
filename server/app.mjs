@@ -679,6 +679,41 @@ export function createApp({
     return netRevenue - budget;
   }
 
+  function projectAnnualListSummaries(year, projects) {
+    if (projects.length === 0) return new Map();
+    const ids = projects.map((project) => project.id);
+    const placeholders = ids.map(() => '?').join(', ');
+    const transactionRows = db.prepare(
+      `SELECT project_id,
+              COALESCE(SUM(CASE WHEN type = 'income' THEN amount ELSE 0 END), 0) AS income,
+              COALESCE(SUM(CASE WHEN type = 'expense' THEN amount ELSE 0 END), 0) AS expense
+       FROM transactions
+       WHERE deleted_at IS NULL AND substr(transaction_date, 1, 4) = ? AND project_id IN (${placeholders})
+       GROUP BY project_id`
+    ).all(String(year), ...ids);
+    const planRows = db.prepare(
+      `SELECT * FROM project_year_plans WHERE year = ? AND project_id IN (${placeholders})`
+    ).all(year, ...ids);
+    const transactionByProject = new Map(transactionRows.map((row) => [row.project_id, row]));
+    const planByProject = new Map(planRows.map((row) => [row.project_id, row]));
+    return new Map(projects.map((project) => {
+      const transaction = transactionByProject.get(project.id);
+      const plan = planByProject.get(project.id) || null;
+      const income = transaction?.income ?? 0;
+      const expense = transaction?.expense ?? 0;
+      return [project.id, {
+        year,
+        income,
+        expense,
+        net: income - expense,
+        newContract: annualYearFromDate(project.contract_sign_date) === year ? project.revenue : 0,
+        hasPlan: Boolean(plan),
+        plan,
+        plannedProfit: plan ? annualProjectPlannedProfit(plan) : null,
+      }];
+    }));
+  }
+
   function annualYears() {
     const years = new Set([new Date().getFullYear()]);
     const add = (sql) => {
@@ -720,6 +755,21 @@ export function createApp({
     const newContractProjects = projects.filter((project) => annualYearFromDate(project.contract_sign_date) === year);
     const missingSignDateCount = projects.filter((project) => !project.contract_sign_date).length;
     const unplannedProjects = projects.filter((project) => !plans.has(project.id));
+    const contractTotal = projects.reduce((sum, project) => sum + project.revenue, 0);
+    const budgetTotal = projects.reduce((sum, project) => sum + project.budget_labor + project.budget_travel + project.budget_other, 0);
+    const projectById = new Map(projects.map((project) => [project.id, project]));
+    let contractMismatchProjectCount = 0;
+    let budgetMismatchProjectCount = 0;
+    for (const plan of annualPlans) {
+      const project = projectById.get(plan.project_id);
+      if (!project) continue;
+      const planBudget = plan.budget_labor + plan.budget_travel + plan.budget_other;
+      const projectBudget = project.budget_labor + project.budget_travel + project.budget_other;
+      if (Math.abs(plan.planned_contract - project.revenue) > 0.004) contractMismatchProjectCount += 1;
+      if (Math.abs(planBudget - projectBudget) > 0.004) budgetMismatchProjectCount += 1;
+    }
+    const contractDelta = plannedContract - contractTotal;
+    const budgetDelta = budgetPlan - budgetTotal;
 
     const monthly = Array.from({ length: 12 }, (_, index) => {
       const monthPrefix = `${year}-${String(index + 1).padStart(2, '0')}`;
@@ -754,8 +804,8 @@ export function createApp({
           invoicePlan: invoicesInYear.reduce((sum, row) => sum + (row.percentage / 100) * (projects.find((project) => project.id === row.project_id)?.revenue || 0), 0),
         },
         cumulative: {
-          contractTotal: projects.reduce((sum, project) => sum + project.revenue, 0),
-          budgetTotal: projects.reduce((sum, project) => sum + project.budget_labor + project.budget_travel + project.budget_other, 0),
+          contractTotal,
+          budgetTotal,
           plannedProfit: projects.reduce((sum, project) => sum + annualProjectCumulativeProfit(project), 0),
           cashIncome: cumulativeIncome,
           cashExpense: cumulativeExpense,
@@ -768,6 +818,22 @@ export function createApp({
           unplannedProjectCount: unplannedProjects.length,
           newContractProjectCount: newContractProjects.length,
           missingSignDateCount,
+        },
+        deviations: {
+          contract: {
+            planTotal: plannedContract,
+            projectTotal: contractTotal,
+            delta: contractDelta,
+            deltaPercent: contractTotal > 0 ? (contractDelta / contractTotal) * 100 : null,
+            mismatchProjectCount: contractMismatchProjectCount,
+          },
+          budget: {
+            planTotal: budgetPlan,
+            projectTotal: budgetTotal,
+            delta: budgetDelta,
+            deltaPercent: budgetTotal > 0 ? (budgetDelta / budgetTotal) * 100 : null,
+            mismatchProjectCount: budgetMismatchProjectCount,
+          },
         },
       },
       monthly,
@@ -790,6 +856,8 @@ export function createApp({
       const annualExpense = projectTx.filter((row) => row.type === 'expense').reduce((sum, row) => sum + row.amount, 0);
       const annualHours = timesheets.filter((row) => row.project_id === project.id).reduce((sum, row) => sum + row.hours, 0);
       const plan = plans.get(project.id) || null;
+      const projectBudget = project.budget_labor + project.budget_travel + project.budget_other;
+      const planBudget = plan ? plan.budget_labor + plan.budget_travel + plan.budget_other : 0;
       return {
         id: project.id,
         name: project.name,
@@ -801,7 +869,7 @@ export function createApp({
         start_date: project.start_date,
         end_date: project.end_date,
         revenue: project.revenue,
-        budget: project.budget_labor + project.budget_travel + project.budget_other,
+        budget: projectBudget,
         annualIncome,
         annualExpense,
         annualCashNet: annualIncome - annualExpense,
@@ -809,6 +877,8 @@ export function createApp({
         plan,
         plannedProfit: plan ? annualProjectPlannedProfit(plan) : null,
         hasPlan: Boolean(plan),
+        contractDeviation: plan ? plan.planned_contract - project.revenue : null,
+        budgetDeviation: plan ? planBudget - projectBudget : null,
       };
     });
   }
@@ -1641,6 +1711,14 @@ export function createApp({
       const search = (urlObj.searchParams.get('search') || '').trim();
       const category = urlObj.searchParams.get('category') || '';
       const statuses = (urlObj.searchParams.get('status') || '').split(',').filter((status) => PROJECT_STATUSES.includes(status));
+      const yearText = urlObj.searchParams.get('year');
+      let annualYear = new Date().getFullYear();
+      if (yearText !== null && yearText !== '') {
+        annualYear = Number.parseInt(yearText, 10);
+        if (!/^\d{4}$/.test(yearText) || annualYear < 2000 || annualYear > 2100) {
+          throw new HttpError(400, '年度无效');
+        }
+      }
       const filters = ['p.deleted_at IS NULL'];
       const params = [];
       if (user.role === 'employee') {
@@ -1691,12 +1769,18 @@ export function createApp({
           myHours += hours;
         }
       }
+      const includesAnnual = user.role !== 'employee';
+      if (includesAnnual) {
+        const annualSummaries = projectAnnualListSummaries(annualYear, items);
+        for (const project of items) project.annual = annualSummaries.get(project.id) || null;
+      }
       sendJson(res, 200, {
         items, total, page, page_size: pageSize,
         summary: {
           contract: summary.contract, income: summary.income, expense: summary.expense,
           status_counts: statusCounts, my_hours: myHours,
         },
+        ...(includesAnnual ? { annual_year: annualYear, annual_years: annualYears() } : {}),
       });
       return true;
     }

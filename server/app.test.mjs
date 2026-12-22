@@ -1227,6 +1227,15 @@ test('年度管理支持年度计划、年度汇总和年度关账', async () =>
   assert.equal(overview.data.summary.annual.plannedProfit, 400);
   assert.ok(overview.data.summary.annual.contractNew >= 1000);
   assert.ok(overview.data.summary.counts.plannedProjectCount >= 1);
+  const deviations = overview.data.summary.deviations;
+  assert.equal(deviations.contract.planTotal, 800);
+  assert.equal(deviations.contract.projectTotal, overview.data.summary.cumulative.contractTotal);
+  assert.equal(deviations.contract.delta, 800 - overview.data.summary.cumulative.contractTotal);
+  assert.ok(deviations.contract.mismatchProjectCount >= 1);
+  assert.equal(deviations.budget.planTotal, 300);
+  assert.equal(deviations.budget.projectTotal, overview.data.summary.cumulative.budgetTotal);
+  assert.equal(deviations.budget.delta, 300 - overview.data.summary.cumulative.budgetTotal);
+  assert.ok(deviations.budget.mismatchProjectCount >= 1);
 
   const projects = await api(`/api/annual-periods/${year}/projects`, { cookie: adminCookie });
   assert.equal(projects.status, 200);
@@ -1234,6 +1243,41 @@ test('年度管理支持年度计划、年度汇总和年度关账', async () =>
   assert.ok(row);
   assert.equal(row.hasPlan, true);
   assert.equal(row.plan.planned_contract, 800);
+  assert.equal(row.contractDeviation, -200);
+  assert.equal(row.budgetDeviation, 300);
+
+  const annualList = await api(`/api/projects?year=${year}&page_size=100`, { cookie: adminCookie });
+  assert.equal(annualList.status, 200);
+  assert.equal(annualList.data.annual_year, year);
+  assert.ok(annualList.data.annual_years.includes(year));
+  const annualListed = annualList.data.items.find((item) => item.id === created.data.id);
+  assert.ok(annualListed);
+  assert.equal(annualListed.annual.year, year);
+  assert.equal(annualListed.annual.newContract, 1000);
+  assert.equal(annualListed.annual.income, 0);
+  assert.equal(annualListed.annual.expense, 0);
+  assert.equal(annualListed.annual.hasPlan, true);
+  assert.equal(annualListed.annual.plan.planned_contract, 800);
+  assert.equal(annualListed.annual.plannedProfit, 400);
+
+  const priorYearList = await api(`/api/projects?year=${year - 1}&page_size=100`, { cookie: adminCookie });
+  const priorYearRow = priorYearList.data.items.find((item) => item.id === created.data.id);
+  assert.equal(priorYearRow.annual.newContract, 0);
+  assert.equal(priorYearRow.annual.hasPlan, false);
+
+  const invalidYearList = await api('/api/projects?year=abcd', { cookie: adminCookie });
+  assert.equal(invalidYearList.status, 400);
+
+  const managerAnnualList = await api(`/api/projects?year=${year}&page_size=100`, { cookie: managerCookie });
+  assert.equal(managerAnnualList.status, 200);
+  assert.equal(managerAnnualList.data.annual_year, year);
+  assert.ok(managerAnnualList.data.items.length > 0);
+  assert.ok(managerAnnualList.data.items.every((item) => item.annual?.year === year));
+
+  const employeeAnnualList = await api(`/api/projects?year=${year}&page_size=100`, { cookie: employeeCookie });
+  assert.equal(employeeAnnualList.status, 200);
+  assert.ok(employeeAnnualList.data.items.every((item) => item.annual === undefined));
+  assert.equal(employeeAnnualList.data.annual_year, undefined);
 
   const close = await api(`/api/annual-periods/${year}/close`, { method: 'POST', cookie: adminCookie });
   assert.equal(close.status, 200);
@@ -1268,6 +1312,10 @@ test('年度管理支持年度计划、年度汇总和年度关账', async () =>
     body: { project_id: created.data.id, type: 'expense', category: '办公', description: '反关账后', amount: 10, transaction_date: `${year}-06-02` },
   });
   assert.equal(tx.status, 201);
+  const afterTransactionList = await api(`/api/projects?year=${year}&page_size=100`, { cookie: adminCookie });
+  const afterTransactionRow = afterTransactionList.data.items.find((item) => item.id === created.data.id);
+  assert.equal(afterTransactionRow.annual.expense, 10);
+  assert.equal(afterTransactionRow.annual.net, -10);
 
   await api(`/api/projects/${created.data.id}`, { method: 'DELETE', cookie: adminCookie, body: { delete_reason: '年度测试清理' } });
   await api(`/api/projects/${created.data.id}/permanent`, { method: 'DELETE', cookie: adminCookie });

@@ -38,6 +38,21 @@ function targetRate(actual: number, target: number) {
   return `${Math.round((actual / target) * 100)}%`;
 }
 
+function signedCurrencyDetailed(value: number) {
+  const sign = value > 0 ? '+' : value < 0 ? '−' : '';
+  return `${sign}${formatCurrencyDetailed(Math.abs(value))}`;
+}
+
+function signedCurrency(value: number) {
+  const sign = value > 0 ? '+' : value < 0 ? '−' : '';
+  return `${sign}${formatCurrency(Math.abs(value))}`;
+}
+
+function signedPercent(value: number | null) {
+  if (value === null) return '—';
+  return `${value > 0 ? '+' : ''}${value.toFixed(1)}%`;
+}
+
 export default function AnnualPage() {
   const { profile } = useAuth();
   const isAdmin = profile?.role === 'admin';
@@ -89,7 +104,11 @@ export default function AnnualPage() {
   const annual = overview?.summary.annual;
   const cumulative = overview?.summary.cumulative;
   const counts = overview?.summary.counts;
+  const deviations = overview?.summary.deviations;
   const closed = period?.status === 'closed';
+  const hasDeviation = Boolean(deviations && (
+    Math.abs(deviations.contract.delta) > 0.004 || Math.abs(deviations.budget.delta) > 0.004
+  ));
 
   function refresh() {
     setRefreshKey((key) => key + 1);
@@ -296,6 +315,68 @@ export default function AnnualPage() {
             {period?.remark && <p className="mt-3 text-xs text-slate-500">年度备注：{period.remark}</p>}
           </Card>
 
+          {hasDeviation && deviations && (
+            <Card className="border-amber-200 bg-amber-50/50 p-5">
+              <div className="flex items-start gap-2">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                <div>
+                  <h3 className="text-base font-semibold text-slate-900">年度计划合计与项目总合同 / 总预算存在偏差</h3>
+                  <p className="mt-1 text-xs text-slate-500">
+                    年度计划按自然年编制，项目总合同 / 总预算为项目全周期累计；跨年度安排、合同或预算调整都会产生差额，请核对。
+                  </p>
+                </div>
+              </div>
+              <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
+                {[
+                  { key: 'contract' as const, label: '合同', planLabel: '年度合同计划合计', totalLabel: '项目总合同' },
+                  { key: 'budget' as const, label: '预算', planLabel: '年度预算合计', totalLabel: '项目总预算' },
+                ].map((item) => {
+                  const deviation = deviations[item.key];
+                  const differs = Math.abs(deviation.delta) > 0.004;
+                  return (
+                    <div key={item.key} className="rounded-lg border border-amber-200 bg-white p-4">
+                      <div className="flex items-center justify-between">
+                        <h4 className="text-sm font-semibold text-slate-900">{item.label}</h4>
+                        <span className={`text-xs font-medium ${differs ? 'text-amber-700' : 'text-emerald-600'}`}>
+                          {differs ? '存在偏差' : '一致'}
+                        </span>
+                      </div>
+                      <dl className="mt-3 space-y-2 text-sm">
+                        <div className="flex items-center justify-between gap-3">
+                          <dt className="text-slate-500">{item.planLabel}</dt>
+                          <dd className="font-medium text-slate-900">{formatCurrencyDetailed(deviation.planTotal)}</dd>
+                        </div>
+                        <div className="flex items-center justify-between gap-3">
+                          <dt className="text-slate-500">{item.totalLabel}</dt>
+                          <dd className="font-medium text-slate-900">{formatCurrencyDetailed(deviation.projectTotal)}</dd>
+                        </div>
+                        <div className="flex items-center justify-between gap-3 border-t border-slate-100 pt-2">
+                          <dt className="text-slate-500">差额</dt>
+                          <dd className="text-right">
+                            <span className={`font-semibold ${differs ? 'text-amber-700' : 'text-emerald-600'}`}>
+                              {signedCurrencyDetailed(deviation.delta)}
+                            </span>
+                            <span className="ml-1 text-xs text-slate-400">({signedPercent(deviation.deltaPercent)})</span>
+                          </dd>
+                        </div>
+                      </dl>
+                      <p className="mt-2 text-xs text-slate-500">
+                        {deviation.mismatchProjectCount > 0
+                          ? `${deviation.mismatchProjectCount} 个项目的年度计划与${item.totalLabel}不一致`
+                          : '无单个项目偏差'}
+                      </p>
+                    </div>
+                  );
+                })}
+              </div>
+              {counts.unplannedProjectCount > 0 && (
+                <p className="mt-3 text-xs text-amber-800">
+                  未编制年度计划的 {counts.unplannedProjectCount} 个项目按年度计划 0 计入，也会形成上述差额。
+                </p>
+              )}
+            </Card>
+          )}
+
           {(counts.unplannedProjectCount > 0 || counts.missingSignDateCount > 0) && (
             <div className="flex flex-wrap gap-x-6 gap-y-2 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
               <span className="flex items-center gap-1"><AlertCircle className="w-4 h-4" /> 未编制年度计划：{counts.unplannedProjectCount} 个项目</span>
@@ -344,7 +425,14 @@ export default function AnnualPage() {
                 <h3 className="text-base font-semibold text-slate-900">项目年度计划与执行</h3>
                 <p className="mt-1 text-xs text-slate-500">未编制年度计划的项目仍会显示，点击“编制年度计划”补全。</p>
               </div>
-              <Badge className="bg-slate-100 text-slate-600 border-slate-200">{counts.projectCount} 个项目 · {counts.plannedProjectCount} 个已编制</Badge>
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge className="bg-slate-100 text-slate-600 border-slate-200">{counts.projectCount} 个项目 · {counts.plannedProjectCount} 个已编制</Badge>
+                {deviations && (deviations.contract.mismatchProjectCount > 0 || deviations.budget.mismatchProjectCount > 0) && (
+                  <Badge className="bg-amber-50 text-amber-700 border-amber-200">
+                    计划偏差：合同 {deviations.contract.mismatchProjectCount} · 预算 {deviations.budget.mismatchProjectCount}
+                  </Badge>
+                )}
+              </div>
             </div>
             {projects.length === 0 ? (
               <EmptyState icon={<CalendarRange className="w-6 h-6" />} title="暂无项目" description="当前年度没有可管理的项目。" />
@@ -374,9 +462,31 @@ export default function AnnualPage() {
                             <p>{project.manager_name || '未指定'} {project.co_managers.length > 0 ? `· 协作 ${project.co_managers.length} 人` : ''}</p>
                             <p className={!project.contract_sign_date ? 'text-amber-600' : ''}>{project.contract_sign_date ? `签约 ${formatDate(project.contract_sign_date)}` : '未填写签约日期'}</p>
                           </td>
-                          <td className="py-2.5 text-right text-slate-700">{project.hasPlan ? formatCurrency(project.plan!.planned_contract) : '未编制'}</td>
+                          <td className="py-2.5 text-right text-slate-700">
+                            {project.hasPlan ? (
+                              <div>
+                                <div>{formatCurrency(project.plan!.planned_contract)}</div>
+                                {project.contractDeviation !== null && Math.abs(project.contractDeviation) > 0.004 && (
+                                  <div className="mt-0.5 text-[11px] text-amber-600">
+                                    较总合同 {signedCurrency(project.contractDeviation)}
+                                  </div>
+                                )}
+                              </div>
+                            ) : '未编制'}
+                          </td>
                           <td className="py-2.5 text-right text-slate-700">{project.hasPlan ? formatCurrency(project.plan!.planned_revenue) : '—'}</td>
-                          <td className="py-2.5 text-right text-slate-700">{project.hasPlan ? formatCurrency(planBudget) : '—'}</td>
+                          <td className="py-2.5 text-right text-slate-700">
+                            {project.hasPlan ? (
+                              <div>
+                                <div>{formatCurrency(planBudget)}</div>
+                                {project.budgetDeviation !== null && Math.abs(project.budgetDeviation) > 0.004 && (
+                                  <div className="mt-0.5 text-[11px] text-amber-600">
+                                    较总预算 {signedCurrency(project.budgetDeviation)}
+                                  </div>
+                                )}
+                              </div>
+                            ) : '—'}
+                          </td>
                           <td className="py-2.5 text-right text-xs whitespace-nowrap">
                             <p className="text-emerald-600">{formatCurrency(project.annualIncome)}</p>
                             <p className="text-rose-600">{formatCurrency(project.annualExpense)}</p>

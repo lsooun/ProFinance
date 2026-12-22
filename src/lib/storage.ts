@@ -575,6 +575,7 @@ export async function getDashboardData(): Promise<DashboardData> {
 
 export async function getProjectsPage(params: {
   page?: number; pageSize?: number; search?: string; category?: string; statuses?: string[];
+  year?: number;
 } = {}): Promise<PaginatedProjects> {
   const query = new URLSearchParams();
   query.set('page', String(params.page ?? 1));
@@ -582,6 +583,7 @@ export async function getProjectsPage(params: {
   if (params.search) query.set('search', params.search);
   if (params.category) query.set('category', params.category);
   if (params.statuses?.length) query.set('status', params.statuses.join(','));
+  if (params.year) query.set('year', String(params.year));
   return apiRequest<PaginatedProjects>(`/api/projects?${query.toString()}`);
 }
 

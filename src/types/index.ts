@@ -174,6 +174,25 @@ export interface AnnualMonthlyRow {
   newContracts: number;
 }
 
+export interface AnnualDeviationMetric {
+  planTotal: number;
+  projectTotal: number;
+  delta: number;
+  deltaPercent: number | null;
+  mismatchProjectCount: number;
+}
+
+export interface ProjectAnnualSummary {
+  year: number;
+  income: number;
+  expense: number;
+  net: number;
+  newContract: number;
+  hasPlan: boolean;
+  plan: AnnualPlan | null;
+  plannedProfit: number | null;
+}
+
 export interface AnnualOverview {
   period: AnnualPeriod;
   years: number[];
@@ -190,6 +209,10 @@ export interface AnnualOverview {
     counts: {
       projectCount: number; plannedProjectCount: number; unplannedProjectCount: number;
       newContractProjectCount: number; missingSignDateCount: number;
+    };
+    deviations: {
+      contract: AnnualDeviationMetric;
+      budget: AnnualDeviationMetric;
     };
   };
   monthly: AnnualMonthlyRow[];
@@ -214,6 +237,8 @@ export interface AnnualProjectRow {
   plan: AnnualPlan | null;
   plannedProfit: number | null;
   hasPlan: boolean;
+  contractDeviation: number | null;
+  budgetDeviation: number | null;
 }
 
 export interface DashboardData {
@@ -241,6 +266,8 @@ export interface PaginatedProjects {
   total: number;
   page: number;
   page_size: number;
+  annual_year?: number;
+  annual_years?: number[];
   summary: {
     contract: number;
     income: number;
@@ -327,6 +354,7 @@ export interface Project {
   aggregate_month_expense?: number;
   my_planned_hours?: number;
   my_hours?: number;
+  annual?: ProjectAnnualSummary;
   created_at: string;
   updated_at: string;
 }
